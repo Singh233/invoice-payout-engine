@@ -45,7 +45,7 @@
 
 **Default mode.** Plain code, offline. It handles the layouts in this batch. A new layout goes to a person.
 
-**Status of the AI mode.** Tested with made-up replies, including dishonest ones. It has not been run against the real model.
+**Status of the AI mode.** Tested with made-up replies, including dishonest ones. Then I ran it once on the real model, `claude-opus-5-6`, on 29 December 2026. It read 14 files, and all 18 decisions came out the same as with plain code. The two readers differed on one field: in 10, plain code took the SWIFT code as the IFSC, and the model left the IFSC empty. The model was right, and the difference was flagged for a person. One run on files that plain code already reads is a small test. It does not show how the model does on a new layout.
 
 ## 3. How I checked AI-written code
 
