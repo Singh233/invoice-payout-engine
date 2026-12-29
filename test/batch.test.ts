@@ -45,6 +45,11 @@ test('an approved invoice gets one payout, to the account on record', () => {
   }]);
 });
 
+test('with no bank details on the invoice, the payout still goes to the account on record', () => {
+  const { newPayouts } = run([{ file: 'a', number: 'A-1', fields: { bankAccount: undefined, ifsc: undefined } }]);
+  assert.deepEqual(newPayouts.map((p) => [p.bank_account, p.ifsc]), [['004501029384', 'HDFC0000123']]);
+});
+
 test('the same invoice twice in one batch is paid once, however the number is written', () => {
   for (const second of ['BP-2026-0519', 'BP/2026/0519', 'bp 2026 0519']) {
     const { decisions, codes, newPayouts } = run([
@@ -102,9 +107,10 @@ test('an invoice waiting for a person holds its share of the PO', () => {
   assert.deepEqual(codes[1], ['PO_OVERBILLED']);
 });
 
-test('a rejected invoice does not use up the PO', () => {
-  const { decisions } = run([{ file: 'a', number: 'A-1', qty: 12 }, { file: 'b', number: 'A-1', qty: 12 }, { file: 'c', number: 'A-2', qty: 8 }]);
-  assert.deepEqual(decisions, ['AUTO_APPROVE', 'REJECT', 'AUTO_APPROVE']);
+test('a rejected invoice does not use up the PO, so a suspended vendor cannot block a real one', () => {
+  const nexgen = { vendorName: 'NexGen Office Interiors', bankAccount: undefined, ifsc: undefined };
+  const { decisions } = run([{ file: 'a', number: 'N-1', qty: 20, fields: nexgen }, { file: 'b', number: 'A-1', qty: 10 }]);
+  assert.deepEqual(decisions, ['REJECT', 'AUTO_APPROVE']);
 });
 
 test('a payout listed in both the ledger and past_payouts.json counts once', () => {
@@ -149,6 +155,13 @@ test('a queued payout stays approved when a conflicting copy turns up later; onl
   const second = run([{ file: 'a', number: 'A-1', qty: 6 }, { file: 'b', number: 'A-1' }], first.ledger);
   assert.deepEqual(second.decisions, ['ESCALATE_TO_HUMAN', 'AUTO_APPROVE']);
   assert.deepEqual(second.newPayouts, []);
+});
+
+test('a newcomer that asks too much of the PO is held, and the queued payout next to it stays clean', () => {
+  const first = run([{ file: 'b', number: 'A-1', qty: 15 }]);
+  const second = run([{ file: 'a', number: 'A-2', qty: 10 }, { file: 'b', number: 'A-1', qty: 15 }], first.ledger);
+  assert.deepEqual(second.decisions, ['ESCALATE_TO_HUMAN', 'AUTO_APPROVE']);
+  assert.deepEqual(second.codes, [['PO_OVERBILLED'], []]);
 });
 
 test('duplicate and PO checks that cannot run block approval', () => {
