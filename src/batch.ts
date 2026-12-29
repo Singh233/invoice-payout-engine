@@ -65,10 +65,9 @@ const keyOf = ({ vendor, fields }: Case) => (vendor && fields.invoiceNumber ? in
 const payoutId = (key: string) => `PAY-${key.replace(':', '-')}`;
 
 function checkDuplicate({ doc, fields, vendor, po }: Case, key: string | undefined, seen: Seen[]): Outcome {
-  if (!key || !vendor) return notRun('Needs a vendor and an invoice number.');
-
   const sameFile = seen.find((s) => s.sha256 === doc.sha256 && s.key !== key);
-  if (sameFile) return fail([reason('ALWAYS_ESCALATE', 'SAME_FILE_OTHER_NUMBER', 'This exact file was already seen under another invoice number.', `${sameFile.key} from ${sameFile.source}`)]);
+  if (sameFile) return fail([reason('ALWAYS_ESCALATE', 'SAME_FILE_READ_DIFFERENTLY', 'This exact file was already seen, and read differently.', `${sameFile.key} from ${sameFile.source}`)]);
+  if (!key || !vendor) return notRun('Needs a vendor and an invoice number.');
 
   const repeats = seen.filter((s) => s.key === key);
   if (repeats.length) {
@@ -97,7 +96,7 @@ function checkPoUse({ fields, po }: Case, key: string | undefined, seen: Seen[])
   const evidence = used.length ? `Also on ${po.po_number}: ${used.map((s) => s.source).join(', ')}` : po.po_number;
   const billed = used.reduce((sum, s) => sum + (s.total ?? 0), 0);
   if (billed + fields.total > po.total + TOTAL_TOLERANCE) {
-    reasons.push(reason('ESCALATE', 'PO_OVERBILLED', `Rs ${showMoney(billed)} already billed plus Rs ${showMoney(fields.total)} is over the PO total of Rs ${showMoney(po.total)}.`, evidence));
+    reasons.push(reason('ESCALATE', 'PO_OVERBILLED', `Rs ${showMoney(fields.total)}${billed ? ` plus Rs ${showMoney(billed)} already paid or waiting` : ''} is over the PO total of Rs ${showMoney(po.total)}.`, evidence));
   } else if (used.length) {
     const mine = poLines({ fields, po });
     for (const item of po.items) {

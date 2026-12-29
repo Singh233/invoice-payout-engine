@@ -19,6 +19,7 @@ const PO_NUMBER = /\bPO-[A-Z0-9-]*\d[A-Z0-9-]*/gi;
 const GSTIN = /\bGSTIN\b[ \t]*:?[ \t]*([0-9A-Z]{15})\b/g;
 const CURRENCY = /\b(INR|USD|EUR|GBP|AED|SGD|JPY)\b|\b(Rs)\b|([₹$€£])[ \t]*\d/gi;
 const SYMBOLS: Record<string, string> = { RS: 'INR', '₹': 'INR', $: 'USD', '€': 'EUR', '£': 'GBP' };
+export const toCurrency = (text: string): string => SYMBOLS[text.toUpperCase().replace('.', '')] ?? text.toUpperCase();
 const ACCOUNT = /(?<!\d)(?:[A-Z]{2}-)?\d(?: ?\d){8,17}(?!\d)/g;
 const IFSC = /\b(?:[A-Z]{4}0[A-Z0-9]{6}|SWIFT-[A-Z0-9]+)\b/g;
 const ILLEGIBLE = /\[(?:illegible|unreadable)[^\]]*\]|\?\?\?/i;
@@ -76,7 +77,7 @@ function readText(doc: Document, reading: Reading): void {
   set(reading, 'gstin', find(GSTIN, text));
   set(reading, 'invoiceNumber', find(INVOICE_NUMBER, text));
   set(reading, 'poNumber', find(PO_NUMBER, (po) => po.toUpperCase()));
-  set(reading, 'currency', find(CURRENCY, (c) => SYMBOLS[c.toUpperCase()] ?? c.toUpperCase()));
+  set(reading, 'currency', find(CURRENCY, toCurrency));
   set(reading, 'gst', find(GST, toPaise));
   set(reading, 'total', labelledTotal.length ? labelledTotal : find(TOTAL_AFTER_GST, toPaise));
   set(reading, 'bankAccount', accounts);
@@ -142,7 +143,7 @@ function readLine(line: string): Line | undefined {
   return undefined;
 }
 
-function makeLine(description: string, qtyText: string | undefined, rate?: Paise, amount?: Paise, sku?: string): Line {
+export function makeLine(description: string, qtyText: string | undefined, rate?: Paise, amount?: Paise, sku?: string): Line {
   const qty = toQuantity(qtyText);
   const inBrackets = description.match(/\s*\(([A-Z0-9]+(?:-[A-Z0-9]+)+)\)/); // (VALVE-2IN) is a SKU, (Monthly) is not
   const perUnit = amount !== undefined && qty ? amount / qty : undefined;
@@ -170,7 +171,7 @@ function readCsv(doc: Document, reading: Reading): Reading {
   const [header, ...rows] = doc.text.split('\n').filter((line) => line.trim());
   const names = splitCsv(header).map((name) => name.toLowerCase());
   if (!rows.length || !Object.values(COLUMNS).every((name) => names.includes(name))) {
-    reading.problems.push(reason('ESCALATE', 'UNREADABLE', 'The CSV does not have the columns we know.', header));
+    reading.problems.push(reason('ESCALATE', 'UNKNOWN_LAYOUT', 'The CSV does not have the columns we know.', header));
     return reading;
   }
   const table = rows.map((line) => ({ line, cell: Object.fromEntries(splitCsv(line).map((value, i) => [names[i], value])) }));

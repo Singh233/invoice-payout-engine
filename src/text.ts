@@ -6,8 +6,10 @@ export const plain = (text: string): string => text.toLowerCase().replace(/[^a-z
 export const same = (a?: string, b?: string): boolean => !!a && !!b && plain(a) === plain(b);
 
 /** The first line that matches, to show as evidence. */
-export const lineMatching = (text: string, pattern: RegExp): string | undefined =>
-  text.split('\n').find((line) => pattern.test(line))?.trim();
+export const lineMatching = (text: string, pattern: RegExp): string | undefined => linesMatching(text, pattern)[0];
+
+export const linesMatching = (text: string, pattern: RegExp): string[] =>
+  text.split('\n').filter((line) => pattern.test(line)).map((line) => line.trim());
 
 const BANK_WORDS = /\b(banks?|a\/c|account|acct|ifsc|remit|wire|swift|upi|iban|pay to)\b/i;
 

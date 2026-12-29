@@ -59,7 +59,13 @@ export type Reading = {
   evidence: Partial<Record<FieldName, string>>;
   /** Unreadable or conflicting values. Any problem blocks approval. */
   problems: Reason[];
-  reader: { type: 'plain-code' | 'ai'; model: string | null };
+  reader: Pick<Reader, 'type' | 'model'>;
+};
+
+export type Reader = {
+  type: 'plain-code' | 'ai';
+  model: string | null;
+  read: (doc: Document) => Reading | Promise<Reading>;
 };
 
 export type Decision = 'AUTO_APPROVE' | 'ESCALATE_TO_HUMAN' | 'REJECT';

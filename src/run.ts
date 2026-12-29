@@ -8,16 +8,16 @@ import { addPayouts, loadLedger, saveJson } from './ledger.ts';
 import { listIncoming, loadDocument, loadRecords, showMoney, toRupees } from './load.ts';
 import { readPlain } from './read-plain.ts';
 import { buildCase, reason, type Case } from './rules.ts';
-import type { Document, Fields, Reading } from './types.ts';
+import type { Document, Fields, Reader, Reading } from './types.ts';
 
-export type Reader = (doc: Document) => Reading | Promise<Reading>;
+const plainReader: Reader = { type: 'plain-code', model: null, read: readPlain };
 
 export type Options = {
   incomingDir: string;
   recordsDir: string;
   ledgerPath: string;
   decisionsPath: string;
-  read?: Reader;
+  reader?: Reader;
   now?: string;
 };
 
@@ -30,7 +30,7 @@ export async function run(o: Options) {
   const skipped: { doc: Document; reading: Reading }[] = [];
   for (const file of listIncoming(o.incomingDir)) {
     const doc = loadDocument(o.incomingDir, file);
-    const reading = await readSafely(o.read ?? readPlain, doc);
+    const reading = await readSafely(o.reader ?? plainReader, doc);
     if (reading.notInvoice) skipped.push({ doc, reading });
     else cases.push(buildCase(doc, reading, records));
   }
@@ -47,12 +47,12 @@ export async function run(o: Options) {
 }
 
 /** A reader that throws gives an empty reading, which can only escalate. */
-async function readSafely(read: Reader, doc: Document): Promise<Reading> {
+async function readSafely({ type, model, read }: Reader, doc: Document): Promise<Reading> {
   try {
     return await read(doc);
   } catch (error) {
     const message = `The reader failed: ${error instanceof Error ? error.message : error}`;
-    return { fields: { lines: [] }, evidence: {}, problems: [reason('ESCALATE', 'READER_FAILED', message, doc.file)], reader: { type: read === readPlain ? 'plain-code' : 'ai', model: null } };
+    return { fields: { lines: [] }, evidence: {}, problems: [reason('ESCALATE', 'READER_FAILED', message, doc.file)], reader: { type, model } };
   }
 }
 
@@ -109,6 +109,7 @@ async function main() {
     recordsDir: join(repo, 'data'),
     ledgerPath,
     decisionsPath: join(dirname(ledgerPath), 'decisions.json'),
+    reader: values.ai ? await loadAiReader() : undefined,
   });
 
   if (ledgerIsNew) console.log(`No ledger found, so a new one was started: ${ledgerPath}\n`);
@@ -121,6 +122,12 @@ async function main() {
   const { summary } = report;
   console.log(`\n${summary.files} files: ${summary.AUTO_APPROVE} approved (Rs ${showMoney(summary.approved_total_inr * 100)}), ${summary.ESCALATE_TO_HUMAN} escalated, ${summary.REJECT} rejected, ${summary.skipped} skipped.`);
   console.log(`Ledger: ${added} new payout${added === 1 ? '' : 's'}, ${ledgerSize} in all.`);
+}
+
+/** Loaded only with --ai, so the default run never touches the AI code or the network. */
+async function loadAiReader(): Promise<Reader> {
+  if (!process.env.ANTHROPIC_API_KEY) throw new Error('--ai needs ANTHROPIC_API_KEY. Leave out --ai to run offline.');
+  return (await import('./read-ai.ts')).claudeReader();
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

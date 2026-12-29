@@ -135,6 +135,6 @@ test('a CSV with several rows for one invoice becomes one invoice with several l
   assert.match(two.problems[0].message, /A-1.*A-2/);
 });
 
-test('a CSV without the columns we know is unreadable', () => {
-  assert.equal(readText('a,b\n1,2', 'csv').problems[0].code, 'UNREADABLE');
+test('a CSV without the columns we know is an unknown layout', () => {
+  assert.equal(readText('a,b\n1,2', 'csv').problems[0].code, 'UNKNOWN_LAYOUT');
 });

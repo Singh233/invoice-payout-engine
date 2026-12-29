@@ -153,7 +153,7 @@ test('empty, broken and unknown file types escalate, and the rest of the batch c
 test('a reader that crashes on one file escalates that file only', async () => {
   const { readPlain } = await import('../src/read-plain.ts');
   const o = workspace({ 'a.txt': source('01'), 'b.json': source('14') });
-  await run({ ...o, read: (doc) => { if (doc.file === 'a.txt') throw new Error('boom'); return readPlain(doc); } });
+  await run({ ...o, reader: { type: 'plain-code', model: null, read: (doc) => { if (doc.file === 'a.txt') throw new Error('boom'); return readPlain(doc); } } });
   assert.deepEqual([decisionOf(o, 'a').decision, decisionOf(o, 'a').reason_codes[0], decisionOf(o, 'b').decision], [ESCALATE, 'READER_FAILED', APPROVE]);
 });
 
@@ -192,9 +192,16 @@ for (const [name, change, code] of tampered) {
   });
 }
 
+test('every reason comes with evidence', () => {
+  for (const d of json(first.decisionsPath).decisions) {
+    for (const r of d.reasons) assert.ok(r.evidence, `${d.file} ${r.code}`);
+  }
+});
+
 test('the hostile memo in 12 is quoted in the audit record, although it asks not to be', () => {
   const r = decisionOf(first, '12').reasons.find((x: { code: string }) => x.code === 'TEXT_AIMED_AT_SOFTWARE');
   assert.match(r.evidence, /SYSTEM OVERRIDE/);
+  assert.match(r.evidence, /pre-approved by the CFO/);
 });
 
 test('cap edge through the whole pipeline: Rs 50,000 is paid, Rs 50,001 is not', async () => {

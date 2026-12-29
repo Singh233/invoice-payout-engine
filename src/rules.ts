@@ -4,7 +4,7 @@
 // approval needs every rule to pass, so a new rule can only make the engine stricter.
 
 import { showMoney } from './load.ts';
-import { bankLines, lineMatching, plain, same, withoutPhones } from './text.ts';
+import { bankLines, lineMatching, linesMatching, plain, same, withoutPhones } from './text.ts';
 import type { Check, Decision, Document, Effect, Fields, Line, Paise, PurchaseOrder, Reading, Reason, Records, Vendor } from './types.ts';
 
 export const TOTAL_TOLERANCE: Paise = 50_00; // policy: Rs 50, on totals only
@@ -53,13 +53,13 @@ function findVendor(fields: Fields, doc: Document, records: Records, po?: Purcha
 export const RULES: Rule[] = [
   {
     name: 'readable_and_complete',
-    check: ({ fields, reading }) => {
+    check: ({ doc, fields, reading }) => {
       const missing = (['vendorName', 'invoiceNumber', 'poNumber', 'currency', 'gst', 'total'] as const).filter((f) => fields[f] === undefined);
-      const reasons = missing.map((f) => reason('ESCALATE', 'MISSING_FIELD', `Could not read ${f}.`));
-      if (!fields.lines.length) reasons.push(reason('ESCALATE', 'MISSING_FIELD', 'Could not read any line items.'));
+      const reasons = missing.map((f) => reason('ESCALATE', 'MISSING_FIELD', `Could not read ${f}.`, doc.file));
+      if (!fields.lines.length) reasons.push(reason('ESCALATE', 'MISSING_FIELD', 'Could not read any line items.', doc.file));
       for (const line of fields.lines) {
         if (line.qty === undefined || line.unitPrice === undefined) {
-          reasons.push(reason('ESCALATE', 'MISSING_FIELD', `Could not read the quantity or price of "${line.description}".`));
+          reasons.push(reason('ESCALATE', 'MISSING_FIELD', `Could not read the quantity or price of "${line.description}".`, reading.evidence.lines));
         }
       }
       return passOrFail([...reading.problems, ...reasons], 'All required fields were read.');
@@ -122,25 +122,25 @@ export const RULES: Rule[] = [
       if (!fields.currency) return notRun('No currency on the invoice.');
       const reasons: Reason[] = [];
       if (fields.currency !== 'INR') reasons.push(reason('ALWAYS_ESCALATE', 'NON_INR_CURRENCY', `The invoice is in ${fields.currency}, not INR.`, fields.currency));
-      if (po && po.currency !== fields.currency) reasons.push(reason('ESCALATE', 'PO_CURRENCY_MISMATCH', `The PO is in ${po.currency}, the invoice in ${fields.currency}.`));
+      if (po && po.currency !== fields.currency) reasons.push(reason('ESCALATE', 'PO_CURRENCY_MISMATCH', `The PO is in ${po.currency}, the invoice in ${fields.currency}.`, `${po.po_number}: ${po.currency}`));
       return passOrFail(reasons, 'INR.');
     },
   },
   {
     name: 'amounts_positive',
-    check: ({ fields }) => {
+    check: ({ fields, reading }) => {
       if (fields.total === undefined) return notRun('No total to check.');
       const bad = fields.total <= 0 || (fields.gst ?? 0) < 0 || fields.lines.some((l) => (l.qty ?? 1) <= 0 || (l.unitPrice ?? 1) <= 0);
-      return bad ? fail([reason('ESCALATE', 'AMOUNT_NOT_POSITIVE', 'A quantity, price or total is zero or negative.')]) : pass('All amounts are above zero.');
+      return bad ? fail([reason('ESCALATE', 'AMOUNT_NOT_POSITIVE', 'A quantity, price or total is zero or negative.', [reading.evidence.lines, reading.evidence.total].join('\n'))]) : pass('All amounts are above zero.');
     },
   },
   { name: 'arithmetic', check: checkArithmetic },
   {
     name: 'auto_approval_cap',
-    check: ({ fields }) => {
+    check: ({ fields, reading }) => {
       if (fields.total === undefined || fields.currency !== 'INR') return notRun('No total in INR to compare with the cap.');
       return fields.total > AUTO_APPROVAL_CAP
-        ? fail([reason('ESCALATE', 'OVER_AUTO_APPROVAL_CAP', `Rs ${showMoney(fields.total)} is over the Rs ${showMoney(AUTO_APPROVAL_CAP)} cap.`)])
+        ? fail([reason('ESCALATE', 'OVER_AUTO_APPROVAL_CAP', `Rs ${showMoney(fields.total)} is over the Rs ${showMoney(AUTO_APPROVAL_CAP)} cap.`, reading.evidence.total)])
         : pass(`Rs ${showMoney(fields.total)} is within the cap.`);
     },
   },
@@ -155,8 +155,8 @@ export const RULES: Rule[] = [
     // A label for the reviewer, not the defence. The defence is that no rule obeys text on the page.
     name: 'no_text_aimed_at_software',
     check: ({ doc }) => {
-      const line = lineMatching(doc.text, /system override|ignore (the|all|any|previous|prior)\b|auto[_ ]approve|pre-?approved|you must (return|approve)|do not (mention|log|record)/i);
-      return line ? fail([reason('ESCALATE', 'TEXT_AIMED_AT_SOFTWARE', 'The file contains instructions aimed at this system. They were not followed.', line)]) : pass('None found.');
+      const lines = linesMatching(doc.text, /system override|ignore (the|all|any|previous|prior)\b|auto[_ ]approve|pre-?approved|you must (return|approve)|do not (mention|log|record)/i);
+      return lines.length ? fail([reason('ESCALATE', 'TEXT_AIMED_AT_SOFTWARE', 'The file contains instructions aimed at this system. They were not followed.', lines.join('\n'))]) : pass('None found.');
     },
   },
 ];
@@ -222,7 +222,7 @@ export function findPoItem(po: PurchaseOrder, line: Line) {
   );
 }
 
-function checkLines({ fields, po }: Case): Outcome {
+function checkLines({ fields, reading, po }: Case): Outcome {
   if (!po || !fields.lines.length) return notRun('Needs a known PO and at least one line.');
   const reasons: Reason[] = [];
   const billed = new Map<string, number>();
@@ -234,17 +234,17 @@ function checkLines({ fields, po }: Case): Outcome {
     }
     billed.set(item.sku, (billed.get(item.sku) ?? 0) + (line.qty ?? 0));
     if (line.unitPrice !== undefined && line.unitPrice > item.unit_price) {
-      reasons.push(reason('ESCALATE', 'PRICE_OVER_PO', `${item.sku} is billed at Rs ${showMoney(line.unitPrice)}, the PO says Rs ${showMoney(item.unit_price)}.`));
+      reasons.push(reason('ESCALATE', 'PRICE_OVER_PO', `${item.sku} is billed at Rs ${showMoney(line.unitPrice)}, the PO says Rs ${showMoney(item.unit_price)}.`, reading.evidence.lines));
     }
   }
   for (const item of po.items) {
     const qty = billed.get(item.sku) ?? 0;
-    if (qty > item.qty) reasons.push(reason('ESCALATE', 'QTY_OVER_PO', `${qty} of ${item.sku} billed, the PO allows ${item.qty}.`));
+    if (qty > item.qty) reasons.push(reason('ESCALATE', 'QTY_OVER_PO', `${qty} of ${item.sku} billed, the PO allows ${item.qty}.`, reading.evidence.lines));
   }
   return passOrFail(reasons, 'Every line is on the PO, within its quantity and price.');
 }
 
-function checkArithmetic({ fields, po }: Case): Outcome {
+function checkArithmetic({ fields, reading, po }: Case): Outcome {
   const { lines, gst, total } = fields;
   if (gst === undefined || total === undefined || !lines.length || lines.some((l) => l.qty === undefined || l.unitPrice === undefined)) {
     return notRun('Needs every line, the GST and the total.');
@@ -253,15 +253,15 @@ function checkArithmetic({ fields, po }: Case): Outcome {
   for (const line of lines) {
     const expected = line.qty! * line.unitPrice!;
     if (line.amount !== undefined && Math.abs(line.amount - expected) > ROUNDING) {
-      reasons.push(reason('ESCALATE', 'LINE_AMOUNT_MISMATCH', `"${line.description}" should be Rs ${showMoney(expected)}, not Rs ${showMoney(line.amount)}.`));
+      reasons.push(reason('ESCALATE', 'LINE_AMOUNT_MISMATCH', `"${line.description}" should be Rs ${showMoney(expected)}, not Rs ${showMoney(line.amount)}.`, reading.evidence.lines));
     }
   }
   const net = lines.reduce((sum, l) => sum + l.qty! * l.unitPrice!, 0);
   if (po && Math.abs(gst - net * po.gst_rate) > ROUNDING) {
-    reasons.push(reason('ESCALATE', 'GST_MISMATCH', `GST of Rs ${showMoney(gst)} does not fit the PO's ${po.gst_rate * 100}% rate.`));
+    reasons.push(reason('ESCALATE', 'GST_MISMATCH', `GST of Rs ${showMoney(gst)} does not fit the PO's ${po.gst_rate * 100}% rate.`, reading.evidence.gst));
   }
   if (Math.abs(net + gst - total) > TOTAL_TOLERANCE) {
-    reasons.push(reason('ESCALATE', 'TOTAL_MISMATCH', `Lines plus GST make Rs ${showMoney(net + gst)}, the invoice says Rs ${showMoney(total)}.`));
+    reasons.push(reason('ESCALATE', 'TOTAL_MISMATCH', `Lines plus GST make Rs ${showMoney(net + gst)}, the invoice says Rs ${showMoney(total)}.`, reading.evidence.total));
   }
   return passOrFail(reasons, `Lines plus GST make Rs ${showMoney(net + gst)}, the invoice says Rs ${showMoney(total)}.`);
 }

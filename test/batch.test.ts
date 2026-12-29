@@ -134,7 +134,14 @@ test('one file read with two different invoice numbers is never paid twice', () 
   const first = run([{ file: 'a', number: 'A-1', hash: 'h' }]);
   const second = run([{ file: 'a', number: 'A-9', hash: 'h', qty: 6 }], first.ledger);
   assert.deepEqual(second.decisions, ['ESCALATE_TO_HUMAN']);
-  assert.ok(second.codes[0].includes('SAME_FILE_OTHER_NUMBER'));
+  assert.ok(second.codes[0].includes('SAME_FILE_READ_DIFFERENTLY'));
+});
+
+test('a paid file that can no longer be read says which payout it already has', () => {
+  const first = run([{ file: 'a', number: 'A-1', hash: 'h' }]);
+  const second = run([{ file: 'a', number: 'A-1', hash: 'h', fields: { invoiceNumber: undefined } }], first.ledger);
+  assert.ok(second.codes[0].includes('SAME_FILE_READ_DIFFERENTLY'));
+  assert.deepEqual(second.newPayouts, []);
 });
 
 test('a queued payout stays approved when a conflicting copy turns up later; only the copy is held', () => {
