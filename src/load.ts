@@ -33,7 +33,7 @@ export function loadDocument(dir: string, file: string): Document {
 
   switch (extname(file).toLowerCase()) {
     case '.txt':
-      return { file, sha256, kind: 'email', text: raw, senderDomain: raw.match(/^From\s*:.*@([\w.-]+)/im)?.[1].toLowerCase() };
+      return { file, sha256, kind: 'email', text: raw, senderDomain: senderDomain(raw) };
     case '.csv':
       return { file, sha256, kind: 'csv', text: raw };
     case '.json':
@@ -43,11 +43,19 @@ export function loadDocument(dir: string, file: string): Document {
   }
 }
 
-/** Broken OCR output becomes empty text, which the reader treats as unreadable. */
+/** The From line must name one domain. With none, or with two, there is a sender but we cannot tell who it is. */
+function senderDomain(raw: string): string | undefined {
+  const from = raw.match(/^From\s*:(.*)/im)?.[1];
+  if (from === undefined) return undefined;
+  const domains = new Set([...from.matchAll(/@([\w.-]+)/g)].map((m) => m[1].toLowerCase()));
+  return domains.size === 1 ? [...domains][0] : 'unreadable';
+}
+
+/** Broken OCR output becomes empty text, which the reader treats as unreadable. A field we do not know is added to the text, so the rules see it. */
 function ocrText(raw: string): string {
   try {
-    const text = JSON.parse(raw)?.raw_text;
-    return typeof text === 'string' ? text : '';
+    const { raw_text: text, source, filename, ...unknown } = JSON.parse(raw);
+    return typeof text === 'string' ? [text, ...Object.entries(unknown).map(([name, value]) => `${name}: ${JSON.stringify(value)}`)].join('\n') : '';
   } catch {
     return '';
   }

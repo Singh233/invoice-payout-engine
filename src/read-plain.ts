@@ -1,31 +1,33 @@
 // The default reader: plain code, offline, no AI. It looks for labels and patterns.
-// It never guesses. A value it cannot read stays empty and a value stated two ways is
-// a conflict, and both send the invoice to a person.
+// It never guesses. A required value it cannot read stays empty, and a value in the header
+// stated two ways is a conflict. Both send the invoice to a person.
 
 import { toPaise } from './load.ts';
-import { reason } from './rules.ts';
+import { BANK_CHANGE, reason } from './rules.ts';
 import { BROKEN_NUMBER, bankLines, lineMatching, plain, withoutPhones } from './text.ts';
 import type { Document, FieldName, Fields, Line, Paise, Reading, Reason } from './types.ts';
 
 // "Rs 23,600", "INR 65,000", "(23,600)". The end check stops "23,6OO" being read as 23,6, "18%" as 18 and "76, 700" as 76.
-const AMOUNT = String.raw`(?:Rs\.?|INR|USD|EUR|GBP|[₹$€£])?[ \t]*([-(]?\d[\d,]*(?:\.\d+)?\)?)(?![\d.,]*(?:\w|[ \t]?%|${BROKEN_NUMBER}))`;
+// Each optional part carries its own spaces. With two runs of spaces side by side, a page with wide gaps takes minutes.
+const AMOUNT = String.raw`(?:(?:Rs\.?|INR|USD|EUR|GBP|[₹$€£])[ \t]*)?([-(]?\d[\d,]*(?:\.\d+)?\)?)(?![\d.,]*(?:\w|[ \t]?%|${BROKEN_NUMBER}))`;
 const pattern = (source: string) => new RegExp(source.replaceAll('AMOUNT', AMOUNT), 'gi');
 
-const TOTAL = pattern(String.raw`(?<!sub[ -]?)\b(?:grand total(?: payable)?|total(?: (?:payable|due|amount))?|amount (?:due|payable)|balance due|net payable)[ \t]*:?[ \t]*AMOUNT`);
+const TOTAL = pattern(String.raw`(?<!sub[ -]?)\b(?:grand total(?: payable)?|total(?: (?:payable|due|amount))?|amount (?:due|payable)|balance due|net payable)[ \t]*(?::[ \t]*)?AMOUNT`);
 const TOTAL_AFTER_GST = pattern(String.raw`\bGST\b[^=]*=[ \t]*AMOUNT`); // "... + GST Rs 1,800 = Rs 11,800"
-const GST = pattern(String.raw`\b(?:GST|IGST|Tax)\b[ \t]*@?[ \t]*(?:\(?[\d.]+[ \t]?%\)?)?[ \t]*:?[ \t]*AMOUNT`);
-// Only a date may follow an invoice number. "APX-2026 930" is refused, because "APX-2026" would look like another invoice.
-const DATE = String.raw`(?:\d{1,2}[\/.-]\d|\d{1,2}(?:st|nd|rd|th)?[ \t]+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|\d{4}-\d\d-)`;
+const GST = pattern(String.raw`\b(?:GST|IGST|Tax)\b[ \t]*(?:@[ \t]*)?(?:\(?[\d.]+[ \t]?%\)?[ \t]*)?(?::[ \t]*)?AMOUNT`);
+// No other number may follow an invoice number, unless it is a date or a PO. "APX-2026 930", "APX-2026 B930" and
+// "931 26-27" are refused, because "APX-2026" or "931" would look like another invoice.
+const DATE = String.raw`(?:(?:\d{1,2}|\d{4})[\/.-]\d{1,2}[\/.-]\d|\d{1,2}(?:st|nd|rd|th)?[ \t-]+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))`;
 const INVOICE_NUMBER = new RegExp(
-  String.raw`\bInv(?:oice)?\b\.?[ \t]*(?:No\.?|Number|#)?[ \t]*[:#]?[ \t]*(?!PO-)((?:INV[ \t]+)?(?=[^\s|,;():]*\d)[A-Z0-9][^\s|,;():]*)` +
-    String.raw`(?![^\s|,;()])(?![ \t]*[\/-][ \t]*\d|[ \t,(]+(?!${DATE})\d)`,
+  String.raw`\bInv(?:oice)?\b\.?[ \t]*(?:(?:No\.?|Number|#)[ \t]*)?(?:[:#][ \t]*)?(?!PO-)((?:INV[ \t]+)?(?=[^\s|,;():]*\d)[A-Z0-9][^\s|,;():]*)` +
+    String.raw`(?![^\s|,;()])(?![ \t]*[\/-][ \t]*\d|[ \t,(]+(?!${DATE}|PO-)(?:[A-Z]{1,4}-?)?\d)`,
   'gi',
 );
 const PO_NUMBER = /\bPO-[A-Z0-9-]*\d[A-Z0-9-]*/gi;
-const GSTIN = /\bGSTIN\b[ \t]*:?[ \t]*([0-9A-Z]{15})\b/g;
+const GSTIN = /\bGSTIN\b[ \t]*(?::[ \t]*)?([0-9A-Z]{15})\b/g;
 const CURRENCY = /\bCurrency[ \t]*:[ \t]*([^\s|,;()]+)|\b(INR|USD|EUR|GBP|AED|SGD|JPY|NPR|LKR|PKR|BDT|CNY|CAD|AUD|CHF)\b|\b(Rs)\b|([₹$€£])[ \t]*\d/gi;
 const SYMBOLS: Record<string, string> = { RS: 'INR', INDIAN: 'INR', RUPEES: 'INR', '₹': 'INR', $: 'USD', '€': 'EUR', '£': 'GBP' };
-export const toCurrency = (text: string): string => SYMBOLS[text.toUpperCase().replace('.', '')] ?? text.toUpperCase();
+export const toCurrency = (text: string): string => SYMBOLS[text.toUpperCase().replace('.', '')] ?? text.toUpperCase().replace(/\.$/, '');
 const ACCOUNT = /(?<!\d)(?:[A-Z]{2}-)?\d(?: ?\d){8,17}(?!\d)/g;
 const IFSC = /\b(?:[A-Z]{4}0[A-Z0-9]{6}|SWIFT-[A-Z0-9]+)\b/g;
 const ILLEGIBLE = /\[(?:illegible|unreadable)[^\]]*\]|\?\?\?/i;
@@ -58,7 +60,7 @@ export function findNotInvoice({ kind, text }: Document): Reading['notInvoice'] 
     /\b(pay|payment|release|remit)\b.*\d,\d{2,3}\b/i.test(text) ||
     /(₹|\brs\.?|\binr|\busd|[$€£])\s*[-(]?\d|\d\s*(inr|usd|rupees?)\b|\d\s*\/-|\btotal\b|\bamount (due|payable)\b|\bbalance due\b|\bupi\b/i.test(text) ||
     bankLines(text).some((line) => withoutPhones(line).match(ACCOUNT));
-  if (!text.trim() || asksForMoney || ILLEGIBLE.test(text)) return undefined;
+  if (!text.trim() || asksForMoney || BANK_CHANGE.test(text) || ILLEGIBLE.test(text)) return undefined;
 
   const says = lineMatching(text, /\bnot an? (tax )?invoice\b/i) ?? lineMatching(text, /delivery challan|packing slip/i);
   if (says) return { reason: 'The file says it is not an invoice, and it asks for no money.', evidence: says };
@@ -129,7 +131,7 @@ function findVendorName(doc: Document, lines: string[]): Found<string>[] {
 
 function readLine(line: string): Line | undefined {
   const amount = (text: string, before: string) => {
-    const match = [...text.matchAll(pattern(`${before}[ \\t]*:?[ \\t]*AMOUNT`))][0];
+    const match = [...text.matchAll(pattern(`${before}[ \\t]*(?::[ \\t]*)?AMOUNT`))][0];
     return match && toPaise(match[1]);
   };
 
@@ -147,7 +149,7 @@ function readLine(line: string): Line | undefined {
     const free = parts.filter((p) => !labels.test(p));
     const sku = labelled(/^sku\b/i) ?? (free.length > 1 ? free[0] : undefined);
     const description = labelled(/^(item|description)\b/i) ?? free.at(-1) ?? '';
-    return makeLine(description, qty, amount(line, String.raw`\b(?:rate|unit price|price)`) ?? amount(line, String.raw`\bqty\s*:?\s*[\d,.]+\s*x`), amount(line, String.raw`\bamount`) ?? amount(line, '='), sku);
+    return makeLine(description, qty, amount(line, String.raw`\b(?:rate|unit price|price)`) ?? amount(line, String.raw`\bqty\s*(?::\s*)?[\d,.]+\s*x`), amount(line, String.raw`\bamount`) ?? amount(line, '='), sku);
   }
   return undefined;
 }

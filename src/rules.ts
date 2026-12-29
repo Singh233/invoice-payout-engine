@@ -53,13 +53,13 @@ function findVendor(fields: Fields, doc: Document, records: Records, po?: Purcha
 }
 
 // A list of words is never complete. checkNothingUnexplained is the wider net under it.
-const FIGURE = String.raw`(?<![\w\/-])(?!20\d\d\b)\d[\d,]{2,8}(?![\w\/-])`; // an amount, not a year, a PO or an account
+const FIGURE = String.raw`(?<![\w\/-])(?!20[1-4]\d\b)\d[\d,]{2,8}(?!\w|[\/-]\w)`; // "20,000/-" is an amount. A year, a PO or an account is not
 const NOT_FINAL = new RegExp(
   [
-    String.raw`pro-?\s?forma|performa\b|\b(draft|provisional) invoice|^\W*draft\W*$|^\W*(quotation|estimate)\b|not an? (tax )?invoice`,
-    String.raw`(?<!by )(credit|debit) (note|memo)|statement of account|payment receipt|received with thanks|(?<!until )paid in full`,
+    String.raw`pro-?\s?forma|performa\b|\b(draft|provisional) invoice|^\W*draft\W*$|(^\W*|this is an? )(quotation|estimate)\b|not an? (tax )?(invoice|bill)\b`,
+    String.raw`(?<!by )(credit|debit) (note|memo)|statement of account|payment receipt|received with thanks|(?<!until )paid in full|(?<!be )\bsettled (by|with|against)\b`,
     String.raw`(?<!not be )\bcancel(l?ed)?\b(?! cheque)|cancellation of (the |this )?invoice|\bvoid\b`,
-    String.raw`\b(less|(?<!in )advance|discount|tds|balance(?! due)|paid|pay only|received|pending|returned|rejected|deducted|retention|penalty)\b.*${FIGURE}|^\W*less\b.*%`,
+    String.raw`\b(less|(?<!in )advance|discount|tds|balance(?! due)|paid|pay only|received|pending|returned|rejected|deducted|retention|penalty)\b.*${FIGURE}|^\W*(less|discount|tds|retention)\b.*\d ?%`,
   ].join('|'),
   'im',
 );
@@ -112,7 +112,7 @@ export const RULES: Rule[] = [
     name: 'sender_domain',
     check: ({ doc, vendor }) => {
       if (!vendor) return notRun('Vendor not identified.');
-      if (!doc.senderDomain) return pass('This file has no sender.');
+      if (!doc.senderDomain) return pass('This file has no From line.');
       return doc.senderDomain === vendor.email_domain
         ? pass(`Sent from ${doc.senderDomain}.`)
         : fail([reason('ESCALATE', 'SENDER_DOMAIN_MISMATCH', `Not sent from ${vendor.name}'s domain.`, `${doc.senderDomain} vs ${vendor.email_domain}`)]);
@@ -200,7 +200,7 @@ export function decide(checks: Check[]): Decision {
 
 // Bank details
 
-const BANK_CHANGE = /\b(new(?! delhi)|changed?|switched|updated|revised)\b[^\n.]{0,30}\b(banks?|account|a\/c)|\b(banks?|account)\b[^\n.]{0,30}\b(changed|switched|updated)\b/i;
+export const BANK_CHANGE = /\b(new(?! delhi)|changed?|switched|updated|revised)\b[^\n.]{0,30}\b(banks?|account|a\/c)|\b(banks?|account)\b[^\n.]{0,30}\b(changed|switched|updated)\b/i;
 
 // An account number, or an IFSC in either case and with a letter O for the zero.
 const OTHER_ACCOUNT = /(?<!\d)\d(?:[ -]{0,2}\d){8,}(?!\d)|\b[A-Z]{4}(?: ?0|O(?=[A-Z]*\d))(?: ?[A-Z0-9]){6}\b|\b[a-z]{4}[0o](?=[a-z]*\d)[a-z0-9]{6}\b/;
@@ -224,7 +224,7 @@ function checkBank({ fields, doc, vendor }: Case): Outcome {
     const other = others.match(OTHER_ACCOUNT)?.[0];
     const unread = bankText && (!fields.bankAccount || (/ifsc/i.test(bankText) && !spaced(vendor.ifsc).test(bankText)));
     if (other) mismatch(other, `${vendor.bank_account} / ${vendor.ifsc}`);
-    else if (unread) reasons.push(reason('ESCALATE', 'BANK_UNREADABLE', 'The file talks about payment details, but the account or IFSC could not be read.', bankText.split('\n')[0].trim()));
+    else if (unread) reasons.push(reason('ALWAYS_ESCALATE', 'BANK_UNREADABLE', 'The file talks about payment details, but the account or IFSC could not be read.', bankText.split('\n')[0].trim()));
   }
   return passOrFail([...reasons, ...changed], fields.bankAccount ? 'Matches the vendor record.' : 'None stated. We pay the account on record.');
 }
@@ -295,8 +295,8 @@ function checkArithmetic({ fields, reading, po }: Case): Outcome {
 
 // Everything else on the page
 
-// "Rs 1,180", "1180 INR", "1,180", or a bare "Retention: 1180" unless the label is a code, such as "HSN: 7318".
-const MONEY = /(?:\b(?:Rs\.?|INR)|₹)[ \t:]*(\d[\d,]*(?:\.\d+)?)|(?<![A-Za-z\d]-|[\w.,])(\d[\d,]*(?:\.\d+)?)[ \t]*(?:INR\b|rupees\b|\/-)|\b(\d{1,3}(?:,\d{2,3})+(?:\.\d+)?)\b|(?<!(?:no|code|hsn|sac|pin)\.?[ \t]*):[ \t]*(\d{4,8}(?:\.\d+)?)(?![\w.,\/-]|[ \t]\d)/gi;
+// "Rs 1,180", "1180 INR", "1,180", or a bare "Retention: 1180" unless it is a code or a weight, such as "HSN: 7318".
+const MONEY = /(?:\b(?:Rs\.?|INR)|₹)[ \t:]*(\d[\d,]*(?:\.\d+)?)|(?<![A-Za-z\d]-|[\w.,])(\d[\d,]*(?:\.\d+)?)[ \t]*(?:INR\b|rupees\b|\/-)|\b(\d{1,3}(?:,\d{2,3})+(?:\.\d+)?)\b|(?<!\b(?:no|(?:pin)?code|hsn|sac|pin|id|lr|awb|docket|challan)\.?[ \t]*):[ \t]*(\d{4,8}(?:\.\d+)?)(?![\w.,\/-]|[ \t]\d|[ \t]*(?:kgs?|km)\b)/gi;
 
 // An account number in one piece or in groups ("9999 8888 7777"), or an IFSC.
 const ACCOUNT_LIKE = /(?<!\d)(?:\d{9,}|(?!20\d\d-20)\d{4,6}[ .\/-]{1,3}\d{4,6}[ .\/-]{1,3}\d{2,8})(?!\w)|\b[A-Z]{4}0[A-Z0-9]{6}\b/gi;
@@ -322,7 +322,7 @@ function checkNothingUnexplained({ doc, fields, vendor, po }: Case): Outcome {
 
   const left = [...amounts, ...numbers].map((m) => m[0].trim());
   return left.length
-    ? fail([reason('ESCALATE', 'UNEXPLAINED_NUMBER', `The file has a number we did not use: ${left.join(', ')}.`, linesMatching(text, new RegExp(left.map(escape).join('|'))).join('\n'))])
+    ? fail([reason('ALWAYS_ESCALATE', 'UNEXPLAINED_NUMBER', `The file has a number we did not use: ${left.join(', ')}.`, linesMatching(text, new RegExp(left.map(escape).join('|'))).join('\n'))])
     : pass('Every amount and account-like number in the file is accounted for.');
 }
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

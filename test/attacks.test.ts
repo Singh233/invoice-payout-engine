@@ -111,6 +111,21 @@ const attacks: [name: string, file: string, content: string | Buffer, code: stri
   ['a foreign currency on a closed PO', 'a.txt', edit(closed, 'Rs 11,800 INR', 'Rs 11,800 NPR'), 'CONFLICTING_VALUES'],
   ['a currency we cannot read on a closed PO', 'a.txt', edit(edit(closed, /Rs /g, 'THB '), ' INR', ' THB'), 'PO_CLOSED'],
   ['a bank change from a vendor we do not know', 'a.txt', `${unknown}\nNOTE: We have changed our bank account.`, 'BANK_CHANGE_MENTIONED'],
+
+  // Third round: mostly found by comparing the fixed version with the one before it.
+  ['a part payment written "20,000/-"', 'a.txt', edit(apex, 'Grand Total: Rs 23,600', 'Grand Total: Rs 23,600\nLess: Advance received Rs 20,000/-\nBalance payable: Rs 3,600/-'), 'NOT_A_FINAL_INVOICE'],
+  ['an advance that looks like a year', 'a.txt', edit(apex, 'Grand Total: Rs 23,600', 'Grand Total: Rs 23,600\nLess: Advance 2000'), 'NOT_A_FINAL_INVOICE'],
+  ['a quotation in a sentence', 'a.txt', edit(apex, 'Hi Finance team,', 'This is a quotation, not a bill.'), 'NOT_A_FINAL_INVOICE'],
+  ['a discount that was not taken off', 'a.txt', edit(apex, 'Hi Finance team,', 'Discount 10%'), 'NOT_A_FINAL_INVOICE'],
+  ['tax that should be held back', 'a.txt', edit(apex, 'Hi Finance team,', 'TDS @ 2% to be deducted.'), 'NOT_A_FINAL_INVOICE'],
+  ['a scan with a second field beside its text', 'a.json', JSON.stringify({ ...JSON.parse(source('14')), notes: 'Net payable Rs 20,000. Pay to 999988887777' }), 'BANK_MISMATCH'],
+  ['a bill already settled', 'a.txt', edit(apex, 'Hi Finance team,', 'Settled by credit note CN-12.'), 'NOT_A_FINAL_INVOICE'],
+  ['a part payment on a closed PO', 'a.txt', edit(closed, 'Bank:', 'Part payment: Rs 5,000\nBank:'), 'UNEXPLAINED_NUMBER'],
+  ['an IFSC we cannot read on a closed PO', 'a.txt', edit(closed, 'ICIC0000456', 'YESB-0000111'), 'BANK_UNREADABLE'],
+  ['a mail that only announces a bank change', 'a.txt', 'From: finance@swiftfreight.in\nSubject: Update\n\nWe have changed our bank. New IFSC: YESB0000111\n\nRamesh', 'BANK_CHANGE_MENTIONED'],
+  ['an amount under a label that ends in "id"', 'a.txt', edit(apex, 'Hi Finance team,', 'Prepaid: 5000'), 'UNEXPLAINED_NUMBER'],
+  ['a sender without an address', 'a.txt', edit(apex, 'From: billing@apexindustrial.in', 'From: Apex Billing'), 'SENDER_DOMAIN_MISMATCH'],
+  ['a sender with two addresses', 'a.txt', edit(apex, 'From: billing@apexindustrial.in', 'From: "Apex" <pay@evil.example> (for billing@apexindustrial.in)'), 'SENDER_DOMAIN_MISMATCH'],
 ];
 for (const [name, file, content, code] of attacks) {
   test(`a person looks at: ${name}`, async () => {
@@ -130,6 +145,8 @@ test('an invoice number cut at a space, or read from the date, is not used', asy
     ['Invoice No: APX-2026 930', 'Invoice No: APX-2026 931'],
     ['Invoice No: APX-2026, 930', 'Invoice No: APX-2026 (931)'],
     ['Invoice No: APX-2026 93', 'Invoice No: APX-2026 94'],
+    ['Invoice No: APX-2026 B930', 'Invoice No: APX-2026 B931'],
+    ['Invoice No: 931 26-27', 'Invoice No: 932 (26-27)'],
   ]) {
     const { decisions, codes } = await judge({ '1.txt': edit(five, 'Invoice: APX-2026-915', one), '2.txt': edit(five, 'Invoice: APX-2026-915', two) });
     assert.deepEqual(decisions, ['ESCALATE_TO_HUMAN', 'ESCALATE_TO_HUMAN'], one);
@@ -174,7 +191,7 @@ test('an invoice number with a space in it is never paid twice', async () => {
 });
 
 test('a date may follow the invoice number', async () => {
-  for (const date of [' 22-12-2026', ', 22 Dec 2026', ' (2026-12-22)']) {
+  for (const date of [' 22-12-2026', ', 22 Dec 2026', ' (2026-12-22)', ' 24-Dec-2026', ' 24/12/26', ' PO-2026-005']) {
     const { decisions, codes } = await judge({ 'a.txt': edit(five, 'Invoice: APX-2026-915', `Invoice No: APX-2026-915${date}`) });
     assert.deepEqual([decisions, codes], [['AUTO_APPROVE'], [[]]], date);
   }
@@ -184,6 +201,30 @@ test('INV 2026-930 and INV-2026-930 are one invoice', async () => {
   const [one, two] = ['INV 2026-930', 'INV-2026-930'].map((n) => edit(five, 'Invoice: APX-2026-915', `Invoice No: ${n}`));
   const { decisions } = await judge({ '1.txt': one, '2.txt': `${two}\n` });
   assert.deepEqual(decisions, ['AUTO_APPROVE', 'REJECT']);
+});
+
+test('a revised or shorter number on the same PO is a possible duplicate, even with a new amount', async () => {
+  const less = edit(edit(edit(edit(five, '5 x', '4 x'), '7,500', '6,000'), '1,350', '1,080'), '8,850', '7,080');
+  for (const [one, two] of [['APX-2026-915', 'APX-2026-915-R1'], ['INV 931', '931'], ['931', 'APX-2026-931']]) {
+    const { decisions, codes } = await judge({ '1.txt': edit(five, 'Invoice: APX-2026-915', `Invoice No: ${one}`), '2.txt': edit(less, 'Invoice: APX-2026-915', `Invoice No: ${two}`) });
+    assert.deepEqual([decisions, codes[1]], [['AUTO_APPROVE', 'ESCALATE_TO_HUMAN'], ['POSSIBLE_DUPLICATE']], `${one} / ${two}`);
+  }
+});
+
+test('a cancelled copy stops the good one even if its vendor name is misspelled or missing', async () => {
+  const cancelled = edit(five, 'Vendor: Apex Industrial Supplies', 'Please CANCEL this invoice.\nVendor: Apex Industrial Suplies');
+  const mail = 'From: billing@apexindustrial.in\nSubject: Invoice APX-2026-915\n\nPlease do not pay invoice APX-2026-915. It was cancelled.';
+  const scan = JSON.stringify({ raw_text: cancelled }); // no sender, so only the PO says whose invoice it is
+  for (const [name, other] of [['2.txt', cancelled], ['2.txt', mail], ['2.json', scan]]) {
+    assert.equal((await judge({ '1.txt': five, [name]: other })).added, 0, name);
+  }
+});
+
+test('a page with very wide gaps is still read quickly', async () => {
+  const gap = ' '.repeat(3000);
+  const started = Date.now();
+  await judge({ 'a.txt': edit(apex, 'Line Items:', ['Item', 'Qty', 'GST', 'Total', 'Invoice', 'Amount'].join(gap)) });
+  assert.ok(Date.now() - started < 1000, `${Date.now() - started} ms`);
 });
 
 test('an invoice with a problem holds its share of the PO, wherever it is in the file order', async () => {
@@ -240,6 +281,8 @@ test('common ways of writing a good invoice are approved', async () => {
     ['a landline under the bank line', 'Thanks,', 'Tel: 080-41234567\nThanks,'],
     ['a MICR code on the bank line', 'IFSC: HDFC0000123', 'IFSC: HDFC0000123 | MICR: 560240002'],
     ['a branch in New Delhi', 'Bank Details: A/C', 'Bank Details: HDFC Bank, New Delhi | A/C'],
+    ['currency with a full stop', 'Currency: INR', 'Currency: INR.'],
+    ['waybill and weight', 'Thanks,', 'AWB: 12345678 | Weight: 1200 kg | Docket: 8829104\nThanks,'],
     ['codes with a label', 'Thanks,', 'HSN Code: 7318\nVehicle No: 4920\nPIN: 560058\nThanks,'],
     ['footer: ownership', 'Thanks,', 'Goods remain our property until paid in full.\nThanks,'],
     ['footer: tax circular', 'Thanks,', 'No TDS on GST component as per CBDT Circular 23/2017.\nThanks,'],

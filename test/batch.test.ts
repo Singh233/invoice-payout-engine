@@ -112,6 +112,14 @@ test('an invoice waiting for a person holds its share of the PO', () => {
   assert.deepEqual(codes[1], ['PO_OVERBILLED']);
 });
 
+test('two copies that disagree hold the larger share of the PO, in every file order', () => {
+  const files = [{ number: 'A-931', qty: 5 }, { number: 'A-931', qty: 12 }, { number: 'B-2', qty: 10 }];
+  for (const order of [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]) {
+    const { newPayouts } = run(order.map((i, at) => ({ file: String(at), ...files[i], hash: `h${i}` })));
+    assert.deepEqual(newPayouts, [], order.join());
+  }
+});
+
 test('a rejected invoice does not use up the PO, so a suspended vendor cannot block a real one', () => {
   const nexgen = { vendorName: 'NexGen Office Interiors', bankAccount: undefined, ifsc: undefined };
   const { decisions } = run([{ file: 'a', number: 'N-1', qty: 20, fields: nexgen }, { file: 'b', number: 'A-1', qty: 10 }]);

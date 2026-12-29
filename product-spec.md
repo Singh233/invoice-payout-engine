@@ -17,12 +17,12 @@
 | Question | My answer | Why |
 |---|---|---|
 | Reject or escalate? | Reject when nothing can be owed: vendor suspended, PO closed, already paid, vendor and PO both unknown. Escalate when part of it may be owed | In 08 the buyer may owe for 10 of the 14 valves. 07 is a scan, so 22,700 may be a misread 17,700 |
-| Which wins, if both apply? | A bank change, a currency that is foreign or unreadable, and a cancelled or part-paid bill always go to a person | The brief says the first two must escalate. A plain reject would hide possible fraud, or a vendor asking us not to pay |
+| Which wins, if both apply? | A bank change, a currency that is foreign or unreadable, a cancelled or part-paid bill, and an amount we cannot explain always go to a person | The brief says the first two must escalate. A plain reject would hide possible fraud, or a vendor asking us not to pay |
 | Files that are not invoices (16, 17, 18) | Listed as skipped, with the reason | Finance should not have to read newsletters, but nothing should disappear. Anything that asks for money, or cannot be read, is escalated instead |
 | What makes two invoices the same? | Vendor id plus invoice number, letters and digits only | `BP/2026/0519` and `BP-2026-0519` are one invoice. The same number with a new amount, PO or bank account goes to a person. If two copies in one batch disagree, or one has a problem of its own, neither is paid |
 | One PO billed twice (02 and 12) | Count what is paid, approved or waiting for a person | Otherwise we could pay one while someone is still deciding on the other |
 
-**Never paying twice.** Three layers. The duplicate check rejects a repeat. The PO limit stops a second bill for the same goods under a new number. And the ledger refuses a key or a source file it already holds, or an invoice in `past_payouts.json`, even if a rule above it is wrong. The ledger is written to a temporary file and swapped in, so a crash cannot leave half a ledger. It is saved before the decisions, so a crash between the two pays nothing twice.
+**Never paying twice.** Three layers. The duplicate check rejects a repeat. A bill under a new number goes to a person if its total or its number is nearly the same as another on that PO, or if it takes the PO over its limit. And the ledger refuses a key or a source file it already holds, or an invoice in `past_payouts.json`, even if a rule above it is wrong. The ledger is written to a temporary file and swapped in, so a crash cannot leave half a ledger. It is saved before the decisions, so a crash between the two pays nothing twice.
 
 **Where the money goes.** Always to the account in `vendors.json`, never to one on an invoice.
 
@@ -58,7 +58,7 @@ Claude Code wrote the code, so I did not want to rely on it saying the code was 
    - A blank scan was skipped as "not an invoice".
    - A bank change on a closed PO was only rejected, so nobody would look into the fraud.
 2. **Tests first.** For files 01 to 14, Claude Code wrote down the expected fields from the files, and only then wrote the reader. Both are in the first commit, so the history does not show the order.
-3. **A fresh attack on the finished code, twice.** Reviewers who had not written it tried to get a wrong payment through. All 151 tests were passing, and they still got wrong approvals:
+3. **A fresh attack on the finished code, three times.** Reviewers who had not written it tried to get a wrong payment through. All 151 tests we had then were passing, and they still got wrong approvals:
    - A scan with a space inside "76, 700" was read as Rs 76. That is under the cap, so it was approved.
    - "Net Payable: Rs 13,600" under the total was ignored, and the full Rs 23,600 was queued.
    - A second bank account after "RTGS to" was not noticed. The money would still go to the account on record, but nobody was warned.
@@ -70,9 +70,14 @@ Claude Code wrote the code, so I did not want to rely on it saying the code was 
    - A good copy and a cancelled copy in one batch: the file name decided whether it was paid.
    - "76 , 700", with a space on both sides, still got through. Instead of one more pattern, we added a rule: a price ten times below the PO is a misread, not a gift.
 
-   The attacks are now in `test/attacks.test.ts`. Of the 63, the first version got 60 wrong, and the version after the first review still got 26 wrong.
-4. **Random batches.** The double payment was found by random testing, not by reading the code. So `test/random.test.ts` runs 80 random series of batches against a ledger, each batch twice. It fails on both earlier versions.
-5. **Breaking it on purpose.** We made small breaks, one at a time: each rule switched off, the cap off by one paisa, the ledger saved in the wrong order. In the first round the tests caught 47 of 50. The other three were gaps in the tests, not in the code. One was that nothing proved the payout uses the account on record when the invoice shows none. On the final code they catch 111 of 112. The last one is `run.ts` handing the past payouts to the ledger's own check, which only matters if the duplicate rule itself is broken.
+   A third group compared the new version with the one before it, because a fix can break what worked:
+   - "Less: Advance received Rs 20,000/-" was approved in full. The version before had held it.
+   - "931 26-27", where 26-27 is the financial year, was read as "931" and could be paid twice.
+   - A cancelled copy did not stop the good one if it misspelled the vendor's name.
+
+   The attacks are now in `test/attacks.test.ts`. Of the 76, the first version got 70 wrong. After each round of fixes that fell to 33, then 12, then 0. Zero only means that nothing we thought of gets through.
+4. **Random batches.** The double payment was found by random testing, not by reading the code. So `test/random.test.ts` runs 80 random series of batches against a ledger, each batch twice. It fails on the first two versions.
+5. **Breaking it on purpose.** We made small breaks, one at a time: each rule switched off, the cap off by one paisa, the ledger saved in the wrong order. In the first round the tests caught 47 of 50. The other three were gaps in the tests, not in the code. One was that nothing proved the payout uses the account on record when the invoice shows none. On the final code they catch 135 of 136. The last one is `run.ts` handing the past payouts to the ledger's own check, which only matters if the duplicate rule itself is broken.
 6. **My own read-through.** TO FILL IN by Sanambir.
 
 ## 4. The worst compromise, and what I would fix first
@@ -91,6 +96,8 @@ I left it out because half a fix is worse than none. A list of held invoices als
 - Two runs at the same moment are not protected. In production the ledger should be a database table with a unique key.
 - `past_payouts.json` has no line items, so for past payouts only the money is checked against the PO, not the quantity.
 - A PO marked partly billed, with no payout on record, is treated as unused.
+- The same goods billed again under an unrelated number, with a different amount, are paid if the PO still has room.
+- A text file with no From line passes the sender check, because there is no sender to compare.
 - It is strict. An e-way bill number, or CGST and SGST without a GST total, sends a good invoice to a person.
 - A large order can be split into invoices under the cap, and the Rs 50 tolerance can add up over many small ones. The brief sets both per invoice.
 - With `--ai`, invoice text leaves the machine. The model used here also needs 30-day data retention. In a client VPC I would use a model hosted in the client's own cloud account.
