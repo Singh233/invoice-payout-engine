@@ -52,7 +52,7 @@ If you edit one of the files that is already paid, use a fresh ledger. Otherwise
 | `src/batch.ts` | Rules across invoices: duplicates and PO limits |
 | `src/ledger.ts` | The payout ledger |
 | `src/text.ts`, `src/types.ts` | Small helpers and shared shapes |
-| `test/attacks.test.ts` | Real files with one bad edit each. All of these attacks failed on the first version |
+| `test/attacks.test.ts` | Real files with one bad edit each. The first version got all 36 wrong |
 
 To add a rule, add one entry to `RULES` in `src/rules.ts`. Approval needs every rule to pass, so a new rule can only make the engine stricter for that invoice.
 
