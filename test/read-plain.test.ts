@@ -9,7 +9,7 @@ const read = (prefix: string) => readPlain(loadDocument(DIR, listIncoming(DIR).f
 const readText = (text: string, kind: Document['kind'] = 'email') => readPlain({ file: 'x', sha256: 'x', kind, text });
 const original = (prefix: string) => loadDocument(DIR, listIncoming(DIR).find((f) => f.startsWith(prefix))!).text;
 
-// [vendor, invoice, PO, currency, lines as qty@price, GST, total, account, IFSC], money in rupees, read by hand.
+// [vendor, invoice, PO, currency, lines as qty@price, GST, total, account, IFSC], money in rupees. Written down by Claude Code from the files, before the reader existed.
 const expected: Record<string, [string?, string?, string?, string?, string?, number?, number?, string?, string?]> = {
   '01': ['Apex Industrial Supplies Pvt Ltd', 'APX-2026-901', 'PO-2026-001', 'INR', 'BOLT-M8 20@800, WSHR-M8 10@400', 3600, 23600, '004501029384', 'HDFC0000123'],
   '02': ['CloudScale Infra Solutions', 'CS-2026-4410', 'PO-2026-002', 'INR', 'GPU-NODE-M 1@65000', 11700, 76700, '918273645501', 'ICIC0000456'],
