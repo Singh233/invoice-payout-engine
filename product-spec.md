@@ -78,7 +78,7 @@ Claude Code wrote the code, so I did not want to rely on it saying the code was 
    The attacks are now in `test/attacks.test.ts`. Of the 76, the first version got 70 wrong. After each round of fixes that fell to 33, then 12, then 0. Zero only means that nothing we thought of gets through.
 4. **Random batches.** The double payment was found by random testing, not by reading the code. So `test/random.test.ts` runs 80 random series of batches against a ledger, each batch twice. It fails on the first two versions.
 5. **Breaking it on purpose.** We made small breaks, one at a time: each rule switched off, the cap off by one paisa, the ledger saved in the wrong order. In the first round the tests caught 47 of 50. The other three were gaps in the tests, not in the code. One was that nothing proved the payout uses the account on record when the invoice shows none. On the final code they catch 135 of 136. The last one is `run.ts` handing the past payouts to the ledger's own check, which only matters if the duplicate rule itself is broken.
-6. **My own read-through.** TO FILL IN by Sanambir.
+6. **My own check.** For the three files that get paid (01, 03 and 14), I compared the values the tests expect with the invoices myself. They matched. I did not do this for the other eleven.
 
 ## 4. The worst compromise, and what I would fix first
 
