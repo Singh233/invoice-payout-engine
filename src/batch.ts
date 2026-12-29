@@ -22,6 +22,7 @@ type Seen = {
   lines: { sku: string; qty: number }[];
   usesPo: boolean; // paid, approved, or waiting for a person
 };
+type Copy = Seen & { clean: boolean }; // clean: it passes every rule on its own
 
 export function judgeBatch(cases: Case[], ledger: LedgerEntry[], records: Records, now: string): { results: Result[]; newPayouts: LedgerEntry[] } {
   const bankOf = (vendorId: string) => records.vendors.find((v) => v.vendor_id === vendorId)?.bank_account;
@@ -36,12 +37,20 @@ export function judgeBatch(cases: Case[], ledger: LedgerEntry[], records: Record
     })),
   ];
 
-  // Copies of one invoice in this batch. If they disagree, none is paid, so file order cannot pick the amount.
-  const copiesOf = (c: Case, key?: string) => cases.filter((x) => x !== c && key && keyOf(x) === key && !isQueued(x)).map((x) => remember(x, key, 'ESCALATE_TO_HUMAN'));
+  const ownChecks = new Map(cases.map((c) => [c, runRules(c)]));
+  const isClean = (c: Case) => ownChecks.get(c)!.every((check) => check.result === 'pass');
 
-  // Files that already have a payout go first and stay approved. The rest follow in file order.
+  // Copies of one invoice in this batch. If they disagree, or one of them needs a person, none is paid, so file order cannot pick.
+  const copiesOf = (c: Case, key?: string): Copy[] =>
+    cases
+      .filter((x) => x !== c && key && keyOf(x) === key && !isQueued(x))
+      .map((x) => ({ ...remember(x, key, 'ESCALATE_TO_HUMAN'), clean: isClean(x) }));
+
+  // Files that already have a payout go first and stay approved. Then files with a problem of their own, because they
+  // hold their share of the PO. Then the rest. Within each group it is file order.
   const isQueued = (c: Case) => ledger.some((e) => e.source_file === c.doc.file && e.source_sha256 === c.doc.sha256 && e.key === keyOf(c));
-  const order = [...cases.filter(isQueued), ...cases.filter((c) => !isQueued(c))];
+  const fresh = cases.filter((c) => !isQueued(c));
+  const order = [...cases.filter(isQueued), ...fresh.filter((c) => !isClean(c)), ...fresh.filter(isClean)];
 
   const judged = new Map<Case, Result>();
   const newPayouts: LedgerEntry[] = [];
@@ -50,7 +59,7 @@ export function judgeBatch(cases: Case[], ledger: LedgerEntry[], records: Record
     const alreadyQueued = isQueued(c);
     const others = alreadyQueued ? seen.filter((s) => s.key !== key) : seen;
     const checks: Check[] = [
-      ...runRules(c),
+      ...ownChecks.get(c)!,
       { rule: 'not_a_duplicate', ...checkDuplicate(c, key, others, alreadyQueued ? [] : copiesOf(c, key)) },
       { rule: 'po_not_overbilled', ...checkPoUse(c, key, seen) },
     ];
@@ -68,18 +77,19 @@ export function judgeBatch(cases: Case[], ledger: LedgerEntry[], records: Record
 const keyOf = ({ vendor, fields }: Case) => (vendor && fields.invoiceNumber ? invoiceKey(vendor.vendor_id, fields.invoiceNumber) : undefined);
 const payoutId = (key: string) => `PAY-${key.replace(':', '-')}`;
 
-function checkDuplicate({ doc, fields, vendor, po }: Case, key: string | undefined, seen: Seen[], copies: Seen[]): Outcome {
-  const sameFile = seen.find((s) => s.sha256 === doc.sha256 && s.key !== key);
+function checkDuplicate({ doc, fields, vendor, po }: Case, key: string | undefined, seen: Seen[], copies: Copy[]): Outcome {
+  const sameFile = seen.find((s) => s.sha256 === doc.sha256 && s.key !== (key ?? `file:${doc.sha256}`));
   if (sameFile) return fail([reason('ALWAYS_ESCALATE', 'SAME_FILE_READ_DIFFERENTLY', 'This exact file was already seen, and read differently.', `${sameFile.key} from ${sameFile.source}`)]);
   if (!key || !vendor) return notRun('Needs a vendor and an invoice number.');
 
   const bank = fields.bankAccount ?? vendor.bank_account;
   const isExact = (s: Seen) => fields.total !== undefined && s.total === fields.total && !!po && s.poNumber === po.po_number && same(s.bank, bank);
   const repeats = seen.filter((s) => s.key === key);
-  const exact = repeats.find(isExact);
+  const problem = copies.find((s) => !isExact(s) || !s.clean);
+  const exact = repeats.find((s) => isExact(s) && s.source !== problem?.source);
   if (exact) return fail([reason('REJECT', 'DUPLICATE_INVOICE', `Same invoice as ${exact.source}.`, `${fields.invoiceNumber}, ${showMoney(fields.total!)}, ${po!.po_number}`)]);
-  const changed = repeats[0] ?? copies.find((s) => !isExact(s));
-  if (changed) return fail([reason('ALWAYS_ESCALATE', 'REPEAT_WITH_CHANGES', `Same invoice number as ${changed.source}, but the amount, PO or bank account differs.`, fields.invoiceNumber)]);
+  const changed = repeats[0] ?? problem;
+  if (changed) return fail([reason('ALWAYS_ESCALATE', 'REPEAT_WITH_CHANGES', `Same invoice number as ${changed.source}, but the amount, PO or bank account differs, or that copy has a problem of its own.`, fields.invoiceNumber)]);
 
   const near = (a?: Paise, b?: Paise) => a !== undefined && b !== undefined && Math.abs(a - b) <= TOTAL_TOLERANCE;
   const twin = seen.find((s) => s.vendorId === vendor.vendor_id && po && s.poNumber === po.po_number && near(s.total, fields.total));
@@ -115,7 +125,7 @@ const poLines = ({ fields, po }: Pick<Case, 'fields' | 'po'>) =>
   po ? fields.lines.flatMap((line) => findPoItem(po, line)?.sku ? [{ sku: findPoItem(po, line)!.sku, qty: line.qty ?? 0 }] : []) : [];
 
 const remember = (c: Case, key: string | undefined, decision: Decision): Seen => ({
-  key: key ?? `file:${c.doc.file}`,
+  key: key ?? `file:${c.doc.sha256}`,
   number: c.fields.invoiceNumber,
   source: c.doc.file,
   sha256: c.doc.sha256,

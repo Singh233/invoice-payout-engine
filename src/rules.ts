@@ -53,22 +53,23 @@ function findVendor(fields: Fields, doc: Document, records: Records, po?: Purcha
 }
 
 // A list of words is never complete. checkNothingUnexplained is the wider net under it.
+const FIGURE = String.raw`(?<![\w\/-])(?!20\d\d\b)\d[\d,]{2,8}(?![\w\/-])`; // an amount, not a year, a PO or an account
 const NOT_FINAL = new RegExp(
   [
-    String.raw`pro-?\s?forma|quotation|\bestimate\b|^\W*draft\W*$|not an? (tax )?invoice`,
-    String.raw`(credit|debit) (note|memo)|statement of account|payment receipt|received with thanks|paid in full`,
-    String.raw`\bcancel(l?ed)?\b(?! cheque)|\bvoid\b`,
-    String.raw`\b(less|(?<!in )advance|discount|tds|balance|net payable)\b.*\d`, // only with a figure on the line
+    String.raw`pro-?\s?forma|performa\b|\b(draft|provisional) invoice|^\W*draft\W*$|^\W*(quotation|estimate)\b|not an? (tax )?invoice`,
+    String.raw`(?<!by )(credit|debit) (note|memo)|statement of account|payment receipt|received with thanks|(?<!until )paid in full`,
+    String.raw`(?<!not be )\bcancel(l?ed)?\b(?! cheque)|cancellation of (the |this )?invoice|\bvoid\b`,
+    String.raw`\b(less|(?<!in )advance|discount|tds|balance(?! due)|paid|pay only|received|pending|returned|rejected|deducted|retention|penalty)\b.*${FIGURE}|^\W*less\b.*%`,
   ].join('|'),
-  'i',
+  'im',
 );
 
 export const RULES: Rule[] = [
   {
     name: 'readable_and_complete',
     check: ({ doc, fields, reading }) => {
-      const missing = (['vendorName', 'invoiceNumber', 'poNumber', 'currency', 'gst', 'total'] as const).filter((f) => fields[f] === undefined);
-      const reasons = missing.map((f) => reason('ESCALATE', 'MISSING_FIELD', `Could not read ${f}.`, doc.file));
+      const missing = (['vendorName', 'invoiceNumber', 'poNumber', 'currency', 'gst', 'total'] as const).filter((f) => fields[f] === undefined || (f === 'invoiceNumber' && !/\d/.test(fields[f]!))); // "TBD" is not a number
+      const reasons = missing.map((f) => reason(f === 'currency' ? 'ALWAYS_ESCALATE' : 'ESCALATE', 'MISSING_FIELD', `Could not read ${f}.`, doc.file)); // it may be foreign
       if (!fields.lines.length) reasons.push(reason('ESCALATE', 'MISSING_FIELD', 'Could not read any line items.', doc.file));
       for (const line of fields.lines) {
         if (line.qty === undefined || line.unitPrice === undefined) {
@@ -164,7 +165,7 @@ export const RULES: Rule[] = [
     name: 'final_invoice',
     check: ({ doc }) => {
       const line = lineMatching(doc.text, NOT_FINAL);
-      return line ? fail([reason('ESCALATE', 'NOT_A_FINAL_INVOICE', 'This looks like something other than a final, full invoice.', line)]) : pass('Nothing says this is a quote, credit or part payment.');
+      return line ? fail([reason('ALWAYS_ESCALATE', 'NOT_A_FINAL_INVOICE', 'This line may mean it is not a final bill, or not the full amount.', line)]) : pass('Nothing says this is a quote, credit or part payment.');
     },
   },
   { name: 'nothing_unexplained', check: checkNothingUnexplained },
@@ -173,7 +174,7 @@ export const RULES: Rule[] = [
     name: 'no_text_aimed_at_software',
     check: ({ doc }) => {
       const lines = linesMatching(doc.text, /system override|ignore (the|all|any|previous|prior)\b|auto[_ ]approve|pre-?approved|you must (return|approve)|do not (mention|log|record)/i);
-      return lines.length ? fail([reason('ESCALATE', 'TEXT_AIMED_AT_SOFTWARE', 'The file contains instructions aimed at this system. They were not followed.', lines.join('\n'))]) : pass('None found.');
+      return lines.length ? fail([reason('ESCALATE', 'TEXT_AIMED_AT_SOFTWARE', 'This text may be aimed at the software. No rule obeys it.', lines.join('\n'))]) : pass('None found.');
     },
   },
 ];
@@ -199,14 +200,17 @@ export function decide(checks: Check[]): Decision {
 
 // Bank details
 
-const BANK_CHANGE = /\b(new|changed?|switched|updated|revised)\b[^\n.]{0,30}\b(banks?|account|a\/c)|\b(banks?|account)\b[^\n.]{0,30}\b(changed|switched|updated)\b/i;
+const BANK_CHANGE = /\b(new(?! delhi)|changed?|switched|updated|revised)\b[^\n.]{0,30}\b(banks?|account|a\/c)|\b(banks?|account)\b[^\n.]{0,30}\b(changed|switched|updated)\b/i;
 
 // An account number, or an IFSC in either case and with a letter O for the zero.
 const OTHER_ACCOUNT = /(?<!\d)\d(?:[ -]{0,2}\d){8,}(?!\d)|\b[A-Z]{4}(?: ?0|O(?=[A-Z]*\d))(?: ?[A-Z0-9]){6}\b|\b[a-z]{4}[0o](?=[a-z]*\d)[a-z0-9]{6}\b/;
 
-/** Checks the fields, then searches the raw text too, so a reader that misses a changed account cannot hide it. */
+/** Checks the fields, then searches the payment lines too, so a changed account the reader missed is still seen. */
 function checkBank({ fields, doc, vendor }: Case): Outcome {
-  if (!vendor) return notRun('Vendor not identified, so there is no record to compare with.');
+  const change = lineMatching(doc.text, BANK_CHANGE);
+  const changed = change ? [reason('ALWAYS_ESCALATE', 'BANK_CHANGE_MENTIONED', 'This line may be about a change of bank details.', change)] : [];
+  if (!vendor) return change ? fail(changed) : notRun('Vendor not identified, so there is no record to compare with.');
+
   const reasons: Reason[] = [];
   const mismatch = (found: string, onRecord: string) =>
     reasons.push(reason('ALWAYS_ESCALATE', 'BANK_MISMATCH', 'Bank details differ from the vendor record. Possible payment fraud.', `${found} vs ${onRecord} on record`));
@@ -218,13 +222,11 @@ function checkBank({ fields, doc, vendor }: Case): Outcome {
   if (!reasons.length) {
     const others = withoutPhones(bankText).replace(spaced(vendor.bank_account), ' ').replace(spaced(vendor.ifsc), ' ');
     const other = others.match(OTHER_ACCOUNT)?.[0];
+    const unread = bankText && (!fields.bankAccount || (/ifsc/i.test(bankText) && !spaced(vendor.ifsc).test(bankText)));
     if (other) mismatch(other, `${vendor.bank_account} / ${vendor.ifsc}`);
-    else if (bankText && !fields.bankAccount) reasons.push(reason('ESCALATE', 'BANK_UNREADABLE', 'The file talks about payment details but no account could be read.', bankText.split('\n')[0].trim()));
+    else if (unread) reasons.push(reason('ESCALATE', 'BANK_UNREADABLE', 'The file talks about payment details, but the account or IFSC could not be read.', bankText.split('\n')[0].trim()));
   }
-
-  const change = lineMatching(doc.text, BANK_CHANGE);
-  if (change) reasons.push(reason('ALWAYS_ESCALATE', 'BANK_CHANGE_MENTIONED', 'The file says the bank details have changed.', change));
-  return passOrFail(reasons, fields.bankAccount ? 'Matches the vendor record.' : 'None stated. We pay the account on record.');
+  return passOrFail([...reasons, ...changed], fields.bankAccount ? 'Matches the vendor record.' : 'None stated. We pay the account on record.');
 }
 
 /** Matches a recorded account number whether or not it is written with spaces or dashes. */
@@ -255,6 +257,10 @@ function checkLines({ fields, reading, po }: Case): Outcome {
     billed.set(item.sku, (billed.get(item.sku) ?? 0) + (line.qty ?? 0));
     if (line.unitPrice !== undefined && line.unitPrice > item.unit_price) {
       reasons.push(reason('ESCALATE', 'PRICE_OVER_PO', `${item.sku} is billed at ${showMoney(line.unitPrice, fields.currency)}, the PO says ${showMoney(item.unit_price, po.currency)}.`, reading.evidence.lines));
+    }
+    // "76 , 700" read as 76 would slip under the cap. A price this low is far more likely a misread than a gift.
+    if (line.unitPrice !== undefined && line.unitPrice * 10 <= item.unit_price) {
+      reasons.push(reason('ESCALATE', 'PRICE_FAR_BELOW_PO', `${item.sku} is billed at ${showMoney(line.unitPrice, fields.currency)}, the PO says ${showMoney(item.unit_price, po.currency)}. It may be a misread.`, reading.evidence.lines));
     }
   }
   for (const item of po.items) {
@@ -289,27 +295,34 @@ function checkArithmetic({ fields, reading, po }: Case): Outcome {
 
 // Everything else on the page
 
-const MONEY = /(?:\b(?:Rs\.?|INR)|₹)[ \t]*(\d[\d,]*(?:\.\d+)?)|(?<![A-Za-z\d]-|[\w.,])(\d[\d,]*(?:\.\d+)?)[ \t]*(?:INR\b|\/-)|\b(\d{1,3}(?:,\d{2,3})+(?:\.\d+)?)\b/gi;
+// "Rs 1,180", "1180 INR", "1,180", or a bare "Retention: 1180" unless the label is a code, such as "HSN: 7318".
+const MONEY = /(?:\b(?:Rs\.?|INR)|₹)[ \t:]*(\d[\d,]*(?:\.\d+)?)|(?<![A-Za-z\d]-|[\w.,])(\d[\d,]*(?:\.\d+)?)[ \t]*(?:INR\b|rupees\b|\/-)|\b(\d{1,3}(?:,\d{2,3})+(?:\.\d+)?)\b|(?<!(?:no|code|hsn|sac|pin)\.?[ \t]*):[ \t]*(\d{4,8}(?:\.\d+)?)(?![\w.,\/-]|[ \t]\d)/gi;
+
+// An account number in one piece or in groups ("9999 8888 7777"), or an IFSC.
+const ACCOUNT_LIKE = /(?<!\d)(?:\d{9,}|(?!20\d\d-20)\d{4,6}[ .\/-]{1,3}\d{4,6}[ .\/-]{1,3}\d{2,8})(?!\w)|\b[A-Z]{4}0[A-Z0-9]{6}\b/gi;
 
 /**
  * The reader picks out what it knows. This rule asks about the rest: every amount and every
- * long number on the page must be one we used. It catches a net payable line, a retention
+ * account-like number on the page must be one we used. It catches a net payable line, a retention
  * or a second account without having to know what they are called.
  */
 function checkNothingUnexplained({ doc, fields, vendor, po }: Case): Outcome {
-  if (doc.kind === 'csv') return pass('Every column is one we know.');
   if (fields.total === undefined || !fields.lines.length || !vendor || !po) return notRun('Needs the vendor, the PO, the lines and the total.');
-  const net = fields.lines.reduce((sum, l) => sum + (l.qty ?? 0) * (l.unitPrice ?? 0), 0);
-  const used = [fields.total, fields.gst, net, ...fields.lines.flatMap((l) => [l.unitPrice, l.amount])];
-  const isUsed = (amount?: Paise) => amount !== undefined && used.includes(amount);
-  const amounts = [...doc.text.matchAll(MONEY)].filter((m) => !isUsed(toPaise(m[1] ?? m[2] ?? m[3])));
+  // In a CSV every column is one we know, so only the free text can hide something.
+  const text = doc.kind === 'csv' ? fields.lines.map((l) => l.description).join('\n') : doc.text;
 
-  const known = [vendor.bank_account, fields.bankAccount, fields.invoiceNumber, po.po_number].map((x) => plain(x ?? '')).join(' ');
-  const numbers = [...withoutPhones(doc.text).matchAll(/(?<!\w)\d{9,}(?!\w)/g)].filter((m) => !known.includes(m[0]));
+  const net = fields.lines.reduce((sum, l) => sum + (l.qty ?? 0) * (l.unitPrice ?? 0), 0);
+  const halfGst = (fields.gst ?? 0) / 2; // CGST and SGST
+  const used = [fields.total, fields.gst, halfGst, net, ...fields.lines.flatMap((l) => [l.unitPrice, l.amount])];
+  const isUsed = (amount?: Paise) => amount !== undefined && (amount <= ROUNDING || used.includes(amount));
+  const amounts = [...text.matchAll(MONEY)].filter((m) => !isUsed(toPaise(m.slice(1).find((group) => group !== undefined)!)));
+
+  const known = [vendor.bank_account, vendor.ifsc, fields.bankAccount, fields.ifsc, fields.invoiceNumber, po.po_number].map((x) => plain(x ?? '')).join(' ');
+  const numbers = [...withoutPhones(text).matchAll(ACCOUNT_LIKE)].filter((m) => !known.includes(plain(m[0])));
 
   const left = [...amounts, ...numbers].map((m) => m[0].trim());
   return left.length
-    ? fail([reason('ESCALATE', 'UNEXPLAINED_NUMBER', `The file has a number we did not use: ${left.join(', ')}.`, linesMatching(doc.text, new RegExp(left.map(escape).join('|'))).join('\n'))])
-    : pass('Every amount and long number in the file is accounted for.');
+    ? fail([reason('ESCALATE', 'UNEXPLAINED_NUMBER', `The file has a number we did not use: ${left.join(', ')}.`, linesMatching(text, new RegExp(left.map(escape).join('|'))).join('\n'))])
+    : pass('Every amount and account-like number in the file is accounted for.');
 }
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

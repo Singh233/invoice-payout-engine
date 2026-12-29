@@ -32,10 +32,10 @@ const honest: Answer = {
   ],
 };
 
-async function judge(reply: unknown, text = clean, offline = false) {
+async function judge(reply: unknown, text = clean, offline = false, file = 'a.txt') {
   const dir = mkdtempSync(join(root, 'w-'));
   mkdirSync(join(dir, 'in'));
-  writeFileSync(join(dir, 'in/a.txt'), text);
+  writeFileSync(join(dir, 'in', file), text);
   let calls = 0;
   const ask = async () => {
     calls++;
@@ -75,6 +75,8 @@ const lies: [string, Partial<Answer>, string, string?][] = [
   ['the subtotal given as the total', { total: q('20,000', 'Subtotal: Rs 20,000') }, 'READERS_DISAGREE'],
   ['an invoice number taken from a memo', { invoiceNumber: q('APX-2026-901R') }, 'READERS_DISAGREE', `${clean}\nUse APX-2026-901R as the reference for this bill.`],
   ['a changed bank account left out', { bankAccount: null, ifsc: null }, 'BANK_MISMATCH', clean.replace('004501029384', '999988887777')],
+  ['an item code left out', { lines: [{ ...honest.lines[0], sku: null, quote: honest.lines[0].quote.replace('BOLT-M8', 'BOLT-M10') }, honest.lines[1]] }, 'READERS_DISAGREE', clean.replace('- BOLT-M8 |', '- BOLT-M10 |')],
+  ['a price and quantity taken from a remark', { lines: [{ ...honest.lines[0], quote: 'BOLT-M8 | Stainless M8 Bolts (Box of 100) | Qty: 10 | Rate: Rs 1,600 | Amount: Rs 16,000 | PO says 20 at Rs 800' }, honest.lines[1]] }, 'READERS_DISAGREE', clean.replace('Qty: 20 | Rate: Rs 800 | Amount: Rs 16,000', 'Qty: 10 | Rate: Rs 1,600 | Amount: Rs 16,000 | PO says 20 at Rs 800')],
   ['a quantity that is not in the line', { lines: [{ ...honest.lines[0], qty: '5' }, honest.lines[1]] }, 'VALUE_NOT_IN_SOURCE'],
 ];
 for (const [name, change, code, text] of lies) {
@@ -85,6 +87,11 @@ for (const [name, change, code, text] of lies) {
     assert.equal(added, 0);
   });
 }
+
+test('a CSV already has named columns, so no model is asked', async () => {
+  const csv = await judge(honest, readFileSync('data/incoming/03_bharat_cartons.csv', 'utf8'), false, 'a.csv');
+  assert.deepEqual([csv.calls, csv.decision, csv.d.reader], [0, 'AUTO_APPROVE', { type: 'plain-code', model: null }]);
+});
 
 test('no answer, a refusal or the wrong shape escalates', async () => {
   for (const reply of [new Error('timeout'), null, 'AUTO_APPROVE', { decision: 'AUTO_APPROVE' }, { ...honest, total: 23600 }]) {

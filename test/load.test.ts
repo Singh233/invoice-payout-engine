@@ -22,7 +22,7 @@ test('minus signs and brackets are kept as negative', () => {
 });
 
 test('text that is not a clean number is undefined, never a guess', () => {
-  for (const bad of ['', 'abc', '12x', '1.2.3', '2O,000', '[UNREADABLE]', '1.234']) {
+  for (const bad of ['', 'abc', '12x', '1.2.3', '2O,000', '[UNREADABLE]', '1.234', '23,60', '1,2,3']) {
     assert.equal(toPaise(bad), undefined, bad);
   }
 });

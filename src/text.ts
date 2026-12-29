@@ -17,8 +17,9 @@ const BANK_WORDS = /(?<![a-z])(banks?|a\/c|account|acct?|ifsc|remit(tance)?|wire
 export const bankLines = (text: string): string[] =>
   text.split('\n').filter((line, i, all) => BANK_WORDS.test(line) || BANK_WORDS.test(all[i - 1] ?? ''));
 
-/** "+91 98765 43210" or "Mob: 9876543210" would otherwise look like an account number. */
-export const withoutPhones = (text: string): string => text.replace(/\+\d[\d -]*|\b(?:ph|phone|mob|mobile|tel|call)\b[ .:]*\d{10}(?!\d)/gi, ' ');
+/** "+91 98765 43210", "Tel: 080-41234567" or "MICR: 560240002" would otherwise look like an account number. */
+export const withoutPhones = (text: string): string =>
+  text.replace(/\+\d[\d -]*|\b(?:ph|phone|mob|mobile|tel|call|contact)\b(?: no)?[ .:]*(?:\d{5} ?\d{5}|0\d{2,4}[ -]?\d{6,8})(?!\d)|\bMICR\b[ .:]*\d{9}(?!\d)/gi, ' ');
 
 /** In "76, 700" or "37 760" the number is broken by a space. What follows it is the rest of it, so 76 is not the amount. */
-export const BROKEN_NUMBER = String.raw`(?:&\w+;|[^\w\n]{1,2})\d{2,3}(?!\d)`;
+export const BROKEN_NUMBER = String.raw`(?:&\w+;|[^\w\n(]{1,2})\d{2,3}(?!\d)`;

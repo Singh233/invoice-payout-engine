@@ -11,7 +11,7 @@ import { showMoney, toPaise } from './load.ts';
 import { findNotInvoice, makeLine, readPlain, toCurrency } from './read-plain.ts';
 import { reason } from './rules.ts';
 import { BROKEN_NUMBER, plain } from './text.ts';
-import type { Document, Reader, Reading } from './types.ts';
+import type { Document, Line, Reader, Reading } from './types.ts';
 
 const MODEL = 'claude-opus-5-6';
 
@@ -59,8 +59,8 @@ export function aiReader(ask: (text: string) => Promise<unknown>, model: string)
     read: async (doc) => {
       const reader = { type: 'ai', model } as const;
       const second = readPlain(doc);
-      const notInvoice = findNotInvoice(doc);
-      if (notInvoice || !doc.text.trim()) return second; // no model was asked, so none is recorded
+      // A CSV already has named columns. No model is asked here, so none is recorded.
+      if (findNotInvoice(doc) || !doc.text.trim() || doc.kind === 'csv') return second;
 
       const reading = check(doc, Answer.parse(await ask(doc.text)));
       compare(reading, second);
@@ -117,14 +117,17 @@ function isInSource(source: string, value: string, quote: string, isAmount: bool
 /**
  * A value can be in the file and still be the wrong one, such as a subtotal or a number from a memo.
  * So the plain reader reads the same file. Where it found something different, or something the
- * AI left out, a person decides.
+ * AI left out, a person decides. Line items are compared by item, quantity and price.
  */
 function compare(reading: Omit<Reading, 'reader'>, second: Reading): void {
-  reading.problems.push(...second.problems.filter((p) => p.code !== 'UNKNOWN_LAYOUT'));
+  reading.problems.push(...second.problems);
   for (const name of FIELDS) {
     const [ai, code] = [reading.fields[name], second.fields[name]];
     if (code === undefined || plain(String(ai)) === plain(String(code))) continue;
     const show = (v?: string | number) => (typeof v === 'number' ? showMoney(v, second.fields.currency) : (v ?? 'missing'));
     reading.problems.push(reason('ESCALATE', 'READERS_DISAGREE', `The AI read ${name} as ${show(ai)}, plain code read ${show(code)}.`, [reading.evidence[name], second.evidence[name]].filter(Boolean).join(' / ')));
   }
+  const show = ({ sku, description, qty, unitPrice }: Line) => `${qty ?? '?'} x ${plain(sku ?? description)} at ${unitPrice === undefined ? '?' : showMoney(unitPrice, second.fields.currency)}`;
+  const [ai, code] = [reading, second].map((r) => r.fields.lines.map(show).join(', '));
+  if (code && ai !== code) reading.problems.push(reason('ESCALATE', 'READERS_DISAGREE', `The AI read the lines as ${ai || 'missing'}, plain code read ${code}.`, second.evidence.lines));
 }

@@ -24,9 +24,9 @@ npm start -- --ledger /tmp/try/payout_ledger.json
 |---|---|
 | `--in <folder>` | Read invoices from another folder |
 | `--ledger <file>` | Use another ledger. `decisions.json` is written next to it |
-| `--ai` | Let Claude read the text instead of plain code. Needs `ANTHROPIC_API_KEY` |
+| `--ai` | Let Claude read the emails and scans instead of plain code. Needs `ANTHROPIC_API_KEY` |
 
-If you edit one of the files that is already paid, use a fresh ledger. Otherwise the first reason you see will be about the repeated invoice number.
+If you edit a file that is already paid, or add a rule, use a fresh ledger. A paid file stays approved, with a note if it would not pass today, and an edited one is also treated as a repeat of the paid invoice.
 
 ## Result on the 18 files
 
@@ -37,7 +37,7 @@ If you edit one of the files that is already paid, use a fresh ledger. Otherwise
 | `REJECT` | 04, 05, 09, 11, 13 |
 | Skipped, not an invoice | 16, 17, 18 |
 
-- [`output/decisions.json`](output/decisions.json): for every file, the fields, the source text they came from, every check, the reasons with evidence, the reader or model used, and the decision.
+- [`output/decisions.json`](output/decisions.json): for every invoice, the fields, the source text they came from, every check, the reasons with evidence, the reader or model used, and the decision. For skipped files, the reason and the line it is based on.
 - [`output/payout_ledger.json`](output/payout_ledger.json): the queued payouts.
 
 ## How the code is laid out
@@ -52,9 +52,10 @@ If you edit one of the files that is already paid, use a fresh ledger. Otherwise
 | `src/batch.ts` | Rules across invoices: duplicates and PO limits |
 | `src/ledger.ts` | The payout ledger |
 | `src/text.ts`, `src/types.ts` | Small helpers and shared shapes |
-| `test/attacks.test.ts` | Real files with one bad edit each. The first version got all 36 wrong |
+| `test/attacks.test.ts` | Real files with one bad edit each. The first version got 60 of the 63 wrong |
+| `test/random.test.ts` | Random batches against one ledger, to look for double payments |
 
-To add a rule, add one entry to `RULES` in `src/rules.ts`. Approval needs every rule to pass, so a new rule can only make the engine stricter for that invoice.
+To add a rule, add one entry to `RULES` in `src/rules.ts`. A new payout needs every rule to pass, so a new rule can only make the engine stricter for that invoice.
 
 ## How it was built
 

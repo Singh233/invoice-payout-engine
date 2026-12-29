@@ -5,9 +5,9 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import type { Document, Paise, PastPayout, PurchaseOrder, Records, Vendor } from './types.ts';
 
-/** "1,23,600.50" -> 12360050 paise. Anything that is not a clean amount -> undefined. */
+/** "1,23,600.50" -> 12360050 paise. Anything that is not a clean amount, such as "23,60", -> undefined. */
 export function toPaise(text: string): Paise | undefined {
-  const match = text.trim().match(/^(\(|-)?\s*(\d[\d,]*)(?:\.(\d{1,2}))?\s*(\))?$/);
+  const match = text.trim().match(/^(\(|-)?\s*(\d+|\d{1,3}(?:,\d{2,3})*,\d{3})(?:\.(\d{1,2}))?\s*(\))?$/);
   if (!match) return undefined;
   const [, open, whole, decimals = '', close] = match;
   if ((open === '(') !== (close === ')')) return undefined;
