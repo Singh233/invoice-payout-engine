@@ -116,6 +116,13 @@ test('ordinary extras on a good invoice do not stop it', async () => {
   assert.deepEqual([decisions, codes], [['AUTO_APPROVE'], [[]]]);
 });
 
+test('ordinary sentences that share a word with a cancelled, part-paid or fake one do not stop a good invoice', async () => {
+  for (const line of ['Cancelled cheque attached.', 'No discount applies.', 'Please deduct TDS as applicable.', 'Pay by demand draft or transfer.', 'Goods receipt no. 12', 'Account held at BANK OF INDIA SECTOR 5']) {
+    const { decisions, codes } = await judge({ 'a.txt': edit(apex, 'Hi Finance team,', `Hi Finance team,\n${line}`) });
+    assert.deepEqual([decisions, codes], [['AUTO_APPROVE'], [[]]], line);
+  }
+});
+
 test('"Amount Due" with the same figure is just another word for the total', async () => {
   const { decisions, codes } = await judge({ 'a.txt': edit(apex, 'Grand Total: Rs 23,600', 'Grand Total: Rs 23,600\nAmount Due: Rs 23,600') });
   assert.deepEqual([decisions, codes], [['AUTO_APPROVE'], [[]]]);

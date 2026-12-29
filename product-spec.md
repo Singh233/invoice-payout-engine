@@ -81,7 +81,7 @@ I left it out because half a fix is worse than none. A list of held invoices als
 
 **Other limits I know about**
 
-- The default reader is patterns. The review showed how easily patterns miss a wording. The rule about unexplained numbers is a wide net, but a warning in words only, such as "please hold this one", can still get past.
+- The default reader is patterns. The review showed how easily patterns miss a wording. The rule about unexplained numbers is a wide net, but a warning in words only, such as "please hold this one", can still get past. So can an account number written like a phone number, with a plus in front. The money would still go to the account on record.
 - Two runs at the same moment are not protected. In production the ledger should be a database table with a unique key.
 - `past_payouts.json` has no line items, so for past payouts only the money is checked against the PO, not the quantity.
 - A PO marked partly billed, with no payout on record, is treated as unused.

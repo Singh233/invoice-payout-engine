@@ -55,10 +55,10 @@ function findVendor(fields: Fields, doc: Document, records: Records, po?: Purcha
 // A list of words is never complete. checkNothingUnexplained is the wider net under it.
 const NOT_FINAL = new RegExp(
   [
-    String.raw`pro-?\s?forma|quotation|\bestimate\b|\bdraft\b|not an? (tax )?invoice`,
+    String.raw`pro-?\s?forma|quotation|\bestimate\b|^\W*draft\W*$|not an? (tax )?invoice`,
     String.raw`(credit|debit) (note|memo)|statement of account|payment receipt|received with thanks|paid in full`,
-    String.raw`\bcancel(l?ed)?\b|\bvoid\b`,
-    String.raw`(?<!in )\badvance\b|\bdiscount\b|\btds\b|^\s*less\b|(balance|net) (due|payable)`,
+    String.raw`\bcancel(l?ed)?\b(?! cheque)|\bvoid\b`,
+    String.raw`\b(less|(?<!in )advance|discount|tds|balance|net payable)\b.*\d`, // only with a figure on the line
   ].join('|'),
   'i',
 );
@@ -202,7 +202,7 @@ export function decide(checks: Check[]): Decision {
 const BANK_CHANGE = /\b(new|changed?|switched|updated|revised)\b[^\n.]{0,30}\b(banks?|account|a\/c)|\b(banks?|account)\b[^\n.]{0,30}\b(changed|switched|updated)\b/i;
 
 // An account number, or an IFSC in either case and with a letter O for the zero.
-const OTHER_ACCOUNT = /(?<!\d)\d(?:[ -]{0,2}\d){8,}(?!\d)|\b[A-Z]{4} ?[0O](?=[ A-Z]*\d)(?: ?[A-Z0-9]){6}\b|\b[a-z]{4}[0o](?=[a-z]*\d)[a-z0-9]{6}\b/;
+const OTHER_ACCOUNT = /(?<!\d)\d(?:[ -]{0,2}\d){8,}(?!\d)|\b[A-Z]{4}(?: ?0|O(?=[A-Z]*\d))(?: ?[A-Z0-9]){6}\b|\b[a-z]{4}[0o](?=[a-z]*\d)[a-z0-9]{6}\b/;
 
 /** Checks the fields, then searches the raw text too, so a reader that misses a changed account cannot hide it. */
 function checkBank({ fields, doc, vendor }: Case): Outcome {

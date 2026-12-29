@@ -264,7 +264,7 @@ test('text aimed at the software is reported and changes nothing else', () => {
 });
 
 test('a proforma, credit note or part-paid bill is not a final invoice', () => {
-  for (const text of ['PROFORMA INVOICE', 'Credit Note against APX-1', 'Quotation', 'Less advance received', 'Balance due 13600', 'NOT A TAX INVOICE']) {
+  for (const text of ['PROFORMA INVOICE', 'Credit Note against APX-1', 'Quotation', 'Less advance received 10000', 'Balance due 13600', 'NOT A TAX INVOICE']) {
     expect({ text }, 'ESCALATE_TO_HUMAN', 'NOT_A_FINAL_INVOICE');
   }
 });
