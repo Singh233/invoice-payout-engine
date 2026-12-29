@@ -17,7 +17,8 @@ export function toPaise(text: string): Paise | undefined {
 
 export const toRupees = (paise: Paise): number => paise / 100;
 
-export const showMoney = (paise: Paise): string => toRupees(paise).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+export const showMoney = (paise: Paise, currency = 'INR'): string =>
+  `${currency === 'INR' ? 'Rs' : currency} ${toRupees(paise).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 
 export const listIncoming = (dir: string): string[] =>
   readdirSync(dir, { withFileTypes: true })
@@ -32,7 +33,7 @@ export function loadDocument(dir: string, file: string): Document {
 
   switch (extname(file).toLowerCase()) {
     case '.txt':
-      return { file, sha256, kind: 'email', text: raw, senderDomain: raw.match(/^From:.*@([\w.-]+)/m)?.[1].toLowerCase() };
+      return { file, sha256, kind: 'email', text: raw, senderDomain: raw.match(/^From\s*:.*@([\w.-]+)/im)?.[1].toLowerCase() };
     case '.csv':
       return { file, sha256, kind: 'csv', text: raw };
     case '.json':
@@ -60,8 +61,9 @@ export function loadRecords(dir: string): Records {
       'po_number', 'vendor_id', 'status', 'currency', 'gst_rate', 'items', 'total',
     ]).map((po) => ({
       ...po,
+      gst_rate: number(po.gst_rate),
       total: rupeesToPaise(po.total),
-      items: po.items.map((item) => ({ ...item, unit_price: rupeesToPaise(item.unit_price) })),
+      items: po.items.map((item) => ({ ...item, qty: number(item.qty), unit_price: rupeesToPaise(item.unit_price) })),
     })),
     pastPayouts: loadList<PastPayout>(dir, 'past_payouts.json', ['payout_id', 'vendor_id', 'invoice_number', 'po_number', 'amount']).map(
       (p) => ({ ...p, amount: rupeesToPaise(p.amount) }),
@@ -69,9 +71,12 @@ export function loadRecords(dir: string): Records {
   };
 }
 
-export function rupeesToPaise(rupees: number): Paise {
-  if (typeof rupees !== 'number' || !Number.isFinite(rupees)) throw new Error(`Not an amount in the trusted records: ${rupees}`);
-  return Math.round(rupees * 100);
+const rupeesToPaise = (rupees: number): Paise => Math.round(number(rupees) * 100);
+
+/** A missing number would make every comparison with it false, and a limit that is never exceeded is no limit. */
+function number(value: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`Not a number in the trusted records: ${value}`);
+  return value;
 }
 
 function loadList<T>(dir: string, name: string, required: string[]): T[] {

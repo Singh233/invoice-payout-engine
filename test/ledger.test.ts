@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { addPayouts, invoiceKey, loadLedger, saveJson } from '../src/ledger.ts';
 import type { LedgerEntry } from '../src/types.ts';
 
-const path = () => join(mkdtempSync(join(tmpdir(), 'ledger-')), 'payout_ledger.json');
+const root = mkdtempSync(join(tmpdir(), 'ledger-'));
+after(() => rmSync(root, { recursive: true, force: true }));
+const path = () => join(mkdtempSync(join(root, 'w-')), 'payout_ledger.json');
 
 const entry = (over: Partial<LedgerEntry> = {}): LedgerEntry => ({
   key: 'VND-101:APX2026901',
@@ -57,11 +59,11 @@ test('a broken ledger stops the run instead of starting empty', () => {
 });
 
 test('adding a key that is already there throws', () => {
-  assert.throws(() => addPayouts([entry()], [entry({ source_sha256: 'bbb' })]), /already/);
+  assert.throws(() => addPayouts([entry()], [entry({ source_sha256: 'bbb' })], []), /already/);
 });
 
 test('one source file can never be paid under two numbers', () => {
-  assert.throws(() => addPayouts([entry()], [entry({ key: 'VND-101:OTHER' })]), /already/);
+  assert.throws(() => addPayouts([entry()], [entry({ key: 'VND-101:OTHER' })], []), /already/);
 });
 
 test('a half-written temporary file from a crash is ignored and cleaned up', () => {
@@ -72,4 +74,12 @@ test('a half-written temporary file from a crash is ignored and cleaned up', () 
   saveJson(p, [entry()]);
   assert.equal(existsSync(`${p}.tmp`), false);
   assert.equal(JSON.parse(readFileSync(p, 'utf8')).length, 1);
+});
+
+test('the last gate also knows past_payouts.json, and refuses anything but rupees', () => {
+  const past = [{ payout_id: 'PAY-2026-8801', vendor_id: 'VND-103', invoice_number: 'BP-2026-0412', po_number: 'PO-2026-006', amount: 2124000 }];
+  const payout = (key: string, currency = 'INR') => ({ key, currency }) as LedgerEntry;
+  assert.throws(() => addPayouts([], [payout('VND-103:BP20260412')], past), /PAY-2026-8801/);
+  assert.throws(() => addPayouts([], [payout('VND-106:ML8821', 'USD')], past), /USD/);
+  addPayouts([], [payout('VND-103:BP20260519')], past);
 });

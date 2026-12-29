@@ -4,20 +4,20 @@
 
 import { toPaise } from './load.ts';
 import { reason } from './rules.ts';
-import { bankLines, lineMatching, plain, withoutPhones } from './text.ts';
+import { BROKEN_NUMBER, bankLines, lineMatching, plain, withoutPhones } from './text.ts';
 import type { Document, FieldName, Fields, Line, Paise, Reading, Reason } from './types.ts';
 
-// "Rs 23,600", "INR 65,000", "(23,600)". The end check stops "23,6OO" being read as 23,6 and "18%" as 18.
-const AMOUNT = String.raw`(?:Rs\.?|INR|USD|EUR|GBP|[₹$€£])?[ \t]*([-(]?\d[\d,]*(?:\.\d+)?\)?)(?![\d.,]*(?:\w|[ \t]?%))`;
+// "Rs 23,600", "INR 65,000", "(23,600)". The end check stops "23,6OO" being read as 23,6, "18%" as 18 and "76, 700" as 76.
+const AMOUNT = String.raw`(?:Rs\.?|INR|USD|EUR|GBP|[₹$€£])?[ \t]*([-(]?\d[\d,]*(?:\.\d+)?\)?)(?![\d.,]*(?:\w|[ \t]?%|${BROKEN_NUMBER}))`;
 const pattern = (source: string) => new RegExp(source.replaceAll('AMOUNT', AMOUNT), 'gi');
 
 const TOTAL = pattern(String.raw`(?<!sub[ -]?)\b(?:grand total(?: payable)?|total(?: (?:payable|due|amount))?|amount (?:due|payable))[ \t]*:?[ \t]*AMOUNT`);
 const TOTAL_AFTER_GST = pattern(String.raw`\bGST\b[^=]*=[ \t]*AMOUNT`); // "... + GST Rs 1,800 = Rs 11,800"
 const GST = pattern(String.raw`\b(?:GST|IGST|Tax)\b[ \t]*(?:\(?[\d.]+[ \t]?%\)?)?[ \t]*:?[ \t]*AMOUNT`);
-const INVOICE_NUMBER = /\bInv(?:oice)?\b\.?[ \t]*(?:No\.?|Number|#)?[ \t]*[:#]?[ \t]*(?!PO-)((?=[^\s|,;()]*\d)[A-Z0-9][^\s|,;()]*)/gi;
+const INVOICE_NUMBER = /\bInv(?:oice)?\b\.?[ \t]*(?:No\.?|Number|#)?[ \t]*[:#]?[ \t]*(?!PO-)((?=[^\s|,;():]*\d)[A-Z0-9][^\s|,;():]*)(?![^\s|,;()])(?![ \t]*[\/-][ \t]*\d)/gi;
 const PO_NUMBER = /\bPO-[A-Z0-9-]*\d[A-Z0-9-]*/gi;
 const GSTIN = /\bGSTIN\b[ \t]*:?[ \t]*([0-9A-Z]{15})\b/g;
-const CURRENCY = /\b(INR|USD|EUR|GBP|AED|SGD|JPY)\b|\b(Rs)\b|([₹$€£])[ \t]*\d/gi;
+const CURRENCY = /\bCurrency[ \t]*:[ \t]*([A-Z]{3})\b|\b(INR|USD|EUR|GBP|AED|SGD|JPY|NPR|LKR|PKR|BDT|CNY|CAD|AUD|CHF)\b|\b(Rs)\b|([₹$€£])[ \t]*\d/gi;
 const SYMBOLS: Record<string, string> = { RS: 'INR', '₹': 'INR', $: 'USD', '€': 'EUR', '£': 'GBP' };
 export const toCurrency = (text: string): string => SYMBOLS[text.toUpperCase().replace('.', '')] ?? text.toUpperCase();
 const ACCOUNT = /(?<!\d)(?:[A-Z]{2}-)?\d(?: ?\d){8,17}(?!\d)/g;
@@ -45,9 +45,11 @@ export function readPlain(doc: Document): Reading {
  * Used for both readers, so an AI can never decide that a bill is "not an invoice".
  * Any sign of money or payment details means a person should see it.
  */
-export function findNotInvoice({ text }: Document): Reading['notInvoice'] {
+export function findNotInvoice({ kind, text }: Document): Reading['notInvoice'] {
+  // A badly read bill can look like anything, so a scan or a file in an unknown encoding is never skipped.
+  if (kind === 'ocr' || /[\0\uFFFD]/.test(text)) return undefined;
   const asksForMoney =
-    /(₹|\brs\b\.?|\binr\b|\busd\b|[$€£])\s*[-(]?\d|\d\s*(inr|usd)\b|\d\s*\/-|\btotal\b|\bamount (due|payable)\b|\bbalance due\b|\bupi\b/i.test(text) ||
+    /(₹|\brs\.?|\binr|\busd|[$€£])\s*[-(]?\d|\d\s*(inr|usd|rupees?)\b|\d\s*\/-|\btotal\b|\bamount (due|payable)\b|\bbalance due\b|\bupi\b/i.test(text) ||
     bankLines(text).some((line) => withoutPhones(line).match(ACCOUNT));
   if (!text.trim() || asksForMoney || ILLEGIBLE.test(text)) return undefined;
 
@@ -166,12 +168,13 @@ const toQuantity = (text?: string): number | undefined => {
 
 const COLUMNS = { invoiceNumber: 'invoice_no', vendorName: 'vendor_name', poNumber: 'po_number', currency: 'currency', gst: 'gst_amount', total: 'grand_total', bankAccount: 'bank_account', ifsc: 'ifsc' } as const;
 
-/** One row per line item. Everything about the invoice itself must be the same on every row. */
+/** One row per line item. Everything about the invoice itself must be the same on every row. A column we do not know may matter, so it stops us. */
 function readCsv(doc: Document, reading: Reading): Reading {
   const [header, ...rows] = doc.text.split('\n').filter((line) => line.trim());
   const names = splitCsv(header).map((name) => name.toLowerCase());
-  if (!rows.length || !Object.values(COLUMNS).every((name) => names.includes(name))) {
-    reading.problems.push(reason('ESCALATE', 'UNKNOWN_LAYOUT', 'The CSV does not have the columns we know.', header));
+  const known = [...Object.values(COLUMNS), 'sku', 'description', 'qty', 'unit_price'];
+  if (!rows.length || !Object.values(COLUMNS).every((name) => names.includes(name)) || !names.every((name) => known.includes(name))) {
+    reading.problems.push(reason('ESCALATE', 'UNKNOWN_LAYOUT', 'The CSV does not have exactly the columns we know.', header));
     return reading;
   }
   const table = rows.map((line) => ({ line, cell: Object.fromEntries(splitCsv(line).map((value, i) => [names[i], value])) }));
@@ -180,6 +183,7 @@ function readCsv(doc: Document, reading: Reading): Reading {
     const isMoney = field === 'gst' || field === 'total';
     const found = table.flatMap(({ line, cell }) => {
       const value = isMoney ? toPaise(cell[column] ?? '') : cell[column];
+      if (isMoney && cell[column] && value === undefined) reading.problems.push(reason('ESCALATE', 'UNREADABLE', `Could not read ${column} on one row.`, line));
       return value === undefined || value === '' ? [] : [{ value, line }];
     });
     set(reading, field, found as Found<never>[]);

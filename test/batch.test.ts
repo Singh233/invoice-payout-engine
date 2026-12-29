@@ -32,7 +32,7 @@ function run(invoices: Invoice[], ledger: LedgerEntry[] = [], r: Records = recor
     codes: results.map((x) => x.checks.flatMap((c) => c.reasons.map((y) => y.code))),
     results,
     newPayouts,
-    ledger: addPayouts(ledger, newPayouts),
+    ledger: addPayouts(ledger, newPayouts, r.pastPayouts),
   };
 }
 
@@ -69,18 +69,23 @@ test('an invoice already in past_payouts.json is rejected', () => {
   assert.match(JSON.stringify(results[0].checks), /PAY-OLD/);
 });
 
-test('the same number with a different amount, PO or bank account goes to a person', () => {
-  const first = { file: 'a', number: 'A-1' };
+test('two copies in one batch that disagree on amount, PO or bank account are both held, whichever comes first', () => {
+  const good = { number: 'A-1' };
   for (const change of [{ qty: 6 }, { fields: { poNumber: 'PO-2026-005' } }, { fields: { bankAccount: '999988887777' } }]) {
-    const { decisions, codes } = run([first, { file: 'b', number: 'A-1', ...change }]);
-    assert.deepEqual(decisions, ['AUTO_APPROVE', 'ESCALATE_TO_HUMAN'], JSON.stringify(change));
-    assert.ok(codes[1].includes('REPEAT_WITH_CHANGES'));
+    for (const batch of [[{ file: 'a', ...good }, { file: 'b', ...good, ...change }], [{ file: 'a', ...good, ...change }, { file: 'b', ...good }]]) {
+      const { decisions, codes, newPayouts } = run(batch);
+      assert.deepEqual(decisions, ['ESCALATE_TO_HUMAN', 'ESCALATE_TO_HUMAN'], JSON.stringify(change));
+      assert.ok(codes.every((c) => c.includes('REPEAT_WITH_CHANGES')), JSON.stringify(codes));
+      assert.deepEqual(newPayouts, []);
+    }
   }
 });
 
-test('a good copy that follows a copy with a fake bank account is not rejected as a plain duplicate', () => {
-  const { decisions } = run([{ file: 'a', number: 'A-1', fields: { bankAccount: '999988887777' } }, { file: 'b', number: 'A-1' }]);
-  assert.deepEqual(decisions, ['ESCALATE_TO_HUMAN', 'ESCALATE_TO_HUMAN']);
+test('a changed copy of a paid invoice goes to a person, and the paid one stays as it was', () => {
+  const first = run([{ file: 'b', number: 'A-1' }]);
+  const { decisions, codes } = run([{ file: 'a', number: 'A-1', qty: 6 }, { file: 'b', number: 'A-1' }], first.ledger);
+  assert.deepEqual(decisions, ['ESCALATE_TO_HUMAN', 'AUTO_APPROVE']);
+  assert.ok(codes[0].includes('REPEAT_WITH_CHANGES'));
 });
 
 test('same vendor, PO and total under another number is a possible duplicate', () => {

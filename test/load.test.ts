@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { listIncoming, loadDocument, loadRecords, toPaise } from '../src/load.ts';
 
-const dir = () => mkdtempSync(join(tmpdir(), 'load-'));
+const root = mkdtempSync(join(tmpdir(), 'load-'));
+after(() => rmSync(root, { recursive: true, force: true }));
+const dir = () => mkdtempSync(join(root, 'w-'));
 
 test('money text becomes exact paise', () => {
   assert.equal(toPaise('23,600'), 2360000);
@@ -70,4 +72,16 @@ test('broken trusted records stop the run', () => {
   writeFileSync(join(d, 'purchase_orders.json'), '{"oops":1}');
   writeFileSync(join(d, 'past_payouts.json'), '[]');
   assert.throws(() => loadRecords(d), /purchase_orders/);
+});
+
+test('a PO item without a quantity, or a GST rate that is not a number, stops the run', () => {
+  for (const [from, to] of [['"qty"', '"quantity"'], [/"gst_rate": *0\.18/, '"gst_rate": "18%"']] as [string | RegExp, string][]) {
+    const d = dir();
+    cpSync('data', d, { recursive: true });
+    const path = join(d, 'purchase_orders.json');
+    const text = readFileSync(path, 'utf8');
+    assert.notEqual(text.replace(from, to), text);
+    writeFileSync(path, text.replace(from, to));
+    assert.throws(() => loadRecords(d), /trusted records/, to);
+  }
 });

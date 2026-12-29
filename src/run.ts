@@ -38,7 +38,7 @@ export async function run(o: Options) {
   const { results, newPayouts } = judgeBatch(cases, ledger.entries, records, o.now ?? new Date().toISOString());
 
   // The ledger goes first. If we crash after this line, the next run sees the payouts and adds nothing.
-  const entries = addPayouts(ledger.entries, newPayouts);
+  const entries = addPayouts(ledger.entries, newPayouts, records.pastPayouts);
   if (ledger.isNew || newPayouts.length) saveJson(o.ledgerPath, entries);
   const report = buildReport(results, skipped);
   saveJson(o.decisionsPath, report);
@@ -69,7 +69,7 @@ function buildReport(results: Result[], skipped: { doc: Document; reading: Readi
       REJECT: count('REJECT'),
       approved_total_inr: toRupees(approved.reduce((sum, r) => sum + r.c.fields.total!, 0)),
     },
-    decisions: results.map(({ c, checks, decision, payoutId }) => {
+    decisions: results.map(({ c, checks, decision, payoutId, alreadyQueued }) => {
       const reasons = checks.flatMap((check) => check.reasons.map(({ code, effect, message, evidence }) => ({ rule: check.rule, code, effect, message, evidence })));
       return {
         file: c.doc.file,
@@ -77,6 +77,7 @@ function buildReport(results: Result[], skipped: { doc: Document; reading: Readi
         reason_codes: [...new Set(reasons.map((r) => r.code))],
         reasons,
         payout_id: payoutId,
+        note: alreadyQueued && reasons.length ? 'Queued by an earlier run and kept. It would not pass today.' : undefined,
         vendor_id: c.vendor?.vendor_id ?? null,
         extracted: inRupees(c.fields),
         evidence: c.reading.evidence,
@@ -120,7 +121,7 @@ async function main() {
   }
   for (const s of report.skipped) console.log(`${'skipped'.padEnd(18)} ${s.file.padEnd(38)} not an invoice`);
   const { summary } = report;
-  console.log(`\n${summary.files} files: ${summary.AUTO_APPROVE} approved (Rs ${showMoney(summary.approved_total_inr * 100)}), ${summary.ESCALATE_TO_HUMAN} escalated, ${summary.REJECT} rejected, ${summary.skipped} skipped.`);
+  console.log(`\n${summary.files} files: ${summary.AUTO_APPROVE} approved (${showMoney(summary.approved_total_inr * 100)}), ${summary.ESCALATE_TO_HUMAN} escalated, ${summary.REJECT} rejected, ${summary.skipped} skipped.`);
   console.log(`Ledger: ${added} new payout${added === 1 ? '' : 's'}, ${ledgerSize} in all.`);
 }
 

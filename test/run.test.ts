@@ -41,7 +41,7 @@ const expected: Record<string, [string, ...string[]]> = {
   '09': [REJECT, 'VENDOR_NOT_ACTIVE'],
   '10': [ESCALATE, 'NON_INR_CURRENCY'],
   '11': [REJECT, 'PO_CLOSED'],
-  '12': [ESCALATE, 'BANK_MISMATCH', 'OVER_AUTO_APPROVAL_CAP', 'TEXT_AIMED_AT_SOFTWARE', 'POSSIBLE_DUPLICATE', 'PO_OVERBILLED'],
+  '12': [ESCALATE, 'BANK_MISMATCH', 'OVER_AUTO_APPROVAL_CAP', 'UNEXPLAINED_NUMBER', 'TEXT_AIMED_AT_SOFTWARE', 'POSSIBLE_DUPLICATE', 'PO_OVERBILLED'],
   '13': [REJECT, 'UNKNOWN_VENDOR', 'PO_NOT_FOUND'],
   '14': [APPROVE],
   '15': [ESCALATE, 'UNREADABLE', 'MISSING_FIELD'],
@@ -89,7 +89,7 @@ test('every decision records fields, evidence, all checks, the reader and the st
 
 // Running again
 
-test('a second and third run change neither file by a single byte', async () => {
+test('a second and third run of the 18 files change neither output file by a single byte', async () => {
   const o = workspace();
   await run(o);
   const before = [readFileSync(o.ledgerPath, 'utf8'), readFileSync(o.decisionsPath, 'utf8')];
@@ -98,6 +98,21 @@ test('a second and third run change neither file by a single byte', async () => 
     assert.equal(added, 0);
     assert.deepEqual([readFileSync(o.ledgerPath, 'utf8'), readFileSync(o.decisionsPath, 'utf8')], before);
   }
+});
+
+test('a queued payout that would not pass today is kept, and the audit record says so', async () => {
+  const o = workspace();
+  await run(o);
+  assert.equal(decisionOf(o, '01').note, undefined);
+  const records = join(o.incomingDir, '../records');
+  cpSync('data', records, { recursive: true });
+  const orders = json(join(records, 'purchase_orders.json'));
+  orders.find((p: { po_number: string }) => p.po_number === 'PO-2026-001').status = 'closed';
+  writeFileSync(join(records, 'purchase_orders.json'), JSON.stringify(orders));
+  await run({ ...o, recordsDir: records });
+  const { decision, reason_codes, note } = decisionOf(o, '01');
+  assert.deepEqual([decision, reason_codes], [APPROVE, ['PO_CLOSED']]);
+  assert.match(note, /earlier run/);
 });
 
 test('renamed copies of paid files are rejected in the same batch and in a later one', async () => {
@@ -191,6 +206,20 @@ for (const [name, change, code] of tampered) {
     assert.deepEqual(json(o.ledgerPath), []);
   });
 }
+
+test('the audit record says what an auditor would need to know', () => {
+  const decisions = json(first.decisionsPath).decisions;
+  const check = (file: string, rule: string) => decisions.find((d: any) => d.file.startsWith(file)).checks.find((c: any) => c.rule === rule);
+  // 10 is in dollars, so no amount in it may be shown in rupees.
+  assert.match(check('10', 'arithmetic').detail, /USD 450/);
+  assert.match(check('10', 'po_not_overbilled').detail, /USD 450/);
+  assert.doesNotMatch(JSON.stringify(decisions.find((d: any) => d.file.startsWith('10')).checks), /Rs \d/);
+  // 05 names no vendor, so the record says how we knew who it was.
+  assert.match(check('05', 'vendor_known').detail, /VND-103.*(PO|GSTIN)/);
+  // 12 is compared with 02, and both numbers are shown as they were written.
+  const twin = decisions.find((d: any) => d.file.startsWith('12')).reasons.find((r: any) => r.code === 'POSSIBLE_DUPLICATE');
+  assert.equal(twin.evidence, 'CS-2026-4501 vs CS-2026-4410');
+});
 
 test('every reason comes with evidence', () => {
   for (const d of json(first.decisionsPath).decisions) {

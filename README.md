@@ -1,0 +1,61 @@
+# Invoice payout engine
+
+Reads messy vendor invoices, checks them against trusted ERP records, and decides for each one: `AUTO_APPROVE`, `ESCALATE_TO_HUMAN` or `REJECT`. Approved invoices go into a payout ledger that never pays the same invoice twice, however often you run it.
+
+The plan and the reasoning are in [product-spec.md](product-spec.md).
+
+## Run it
+
+You need Node 20 or later. No API key and no network once installed.
+
+```bash
+npm ci
+npm start     # process data/incoming
+npm test      # type check and all tests
+```
+
+The repo already holds the output of a real run, so your first `npm start` says "0 new payouts". That is the point: the three payouts are already in the ledger. To start from an empty ledger, point it somewhere else:
+
+```bash
+npm start -- --ledger /tmp/try/payout_ledger.json
+```
+
+| Option | What it does |
+|---|---|
+| `--in <folder>` | Read invoices from another folder |
+| `--ledger <file>` | Use another ledger. `decisions.json` is written next to it |
+| `--ai` | Let Claude read the text instead of plain code. Needs `ANTHROPIC_API_KEY` |
+
+If you edit one of the files that is already paid, use a fresh ledger. Otherwise the first reason you see will be about the repeated invoice number.
+
+## Result on the 18 files
+
+| Decision | Files |
+|---|---|
+| `AUTO_APPROVE` | 01, 03, 14 (Rs 87,920 in total) |
+| `ESCALATE_TO_HUMAN` | 02, 06, 07, 08, 10, 12, 15 |
+| `REJECT` | 04, 05, 09, 11, 13 |
+| Skipped, not an invoice | 16, 17, 18 |
+
+- [`output/decisions.json`](output/decisions.json): for every file, the fields, the source text they came from, every check, the reasons with evidence, the reader or model used, and the decision.
+- [`output/payout_ledger.json`](output/payout_ledger.json): the queued payouts.
+
+## How the code is laid out
+
+| File | Job |
+|---|---|
+| `src/run.ts` | Command line. Runs the steps in order |
+| `src/load.ts` | Files and trusted records in, typed data out |
+| `src/read-plain.ts` | Default reader: labels and patterns, offline |
+| `src/read-ai.ts` | Optional reader: Claude copies the fields, code checks them |
+| `src/rules.ts` | The rules for one invoice, and the one function that decides |
+| `src/batch.ts` | Rules across invoices: duplicates and PO limits |
+| `src/ledger.ts` | The payout ledger |
+| `src/text.ts`, `src/types.ts` | Small helpers and shared shapes |
+| `test/attacks.test.ts` | Real files with one bad edit each. All of these attacks failed on the first version |
+
+To add a rule, add one entry to `RULES` in `src/rules.ts`. Approval needs every rule to pass, so a new rule can only make the engine stricter for that invoice.
+
+## How it was built
+
+Built with Claude Code. I made the decisions listed in the spec, and Claude Code wrote the code and tests. The spec says how the code was checked and what is still weak.

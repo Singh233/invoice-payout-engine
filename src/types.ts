@@ -115,7 +115,7 @@ export type LedgerEntry = {
   invoice_number: string;
   po_number: string;
   amount: number; // rupees, like past_payouts.json
-  currency: 'INR';
+  currency: string; // always INR, checked by addPayouts
   bank_account: string;
   ifsc: string;
   lines: { sku: string; qty: number }[];

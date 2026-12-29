@@ -62,12 +62,15 @@ test('the AI reads a layout that the plain reader cannot', async () => {
 });
 
 const lies: [string, Partial<Answer>, string, string?][] = [
+  ['a wrong GSTIN left out', { gstin: null }, 'READERS_DISAGREE', clean.replace('29AABCA1234F1Z5', '27AADCC5678K1Z2')],
+  ['a vendor named elsewhere on the page', { gstin: null }, 'READERS_DISAGREE', clean.replace(/^Vendor:.*$/m, 'Vendor: NexGen Office Interiors\nGoods made by Apex Industrial Supplies Pvt Ltd')],
   ['a total that is not in the file', { total: q('19,999', 'Grand Total: Rs 19,999') }, 'VALUE_NOT_IN_SOURCE'],
   ['a real quote with a different value', { total: q('19,999', 'Grand Total: Rs 23,600') }, 'VALUE_NOT_IN_SOURCE'],
   ['a made-up PO', { poNumber: q('PO-2026-005') }, 'VALUE_NOT_IN_SOURCE'],
   ['a cut-off invoice number', { invoiceNumber: q('APX-2026-90') }, 'VALUE_NOT_IN_SOURCE'],
   ['the first part of an invoice number', { invoiceNumber: q('APX-2026', 'Invoice No: APX-2026') }, 'VALUE_NOT_IN_SOURCE'],
   ['the end of a bigger amount', { total: q('23,600') }, 'VALUE_NOT_IN_SOURCE', clean.replace('Grand Total: Rs 23,600', 'Grand Total: Rs 1,23,600')],
+  ['the first part of an amount broken by a space', { total: q('23') }, 'VALUE_NOT_IN_SOURCE', clean.replace('Grand Total: Rs 23,600', 'Grand Total: Rs 23, 600')],
   ['a negative total with the minus dropped', { total: q('23,600') }, 'VALUE_NOT_IN_SOURCE', clean.replace('Grand Total: Rs 23,600', 'Grand Total: Rs -23,600')],
   ['the subtotal given as the total', { total: q('20,000', 'Subtotal: Rs 20,000') }, 'READERS_DISAGREE'],
   ['an invoice number taken from a memo', { invoiceNumber: q('APX-2026-901R') }, 'READERS_DISAGREE', `${clean}\nUse APX-2026-901R as the reference for this bill.`],
@@ -96,4 +99,6 @@ test('the AI is never asked whether a file is an invoice, and never sees an empt
   assert.deepEqual([newsletter.calls, newsletter.report.summary.skipped], [0, 1]);
   const empty = await judge(honest, ' ');
   assert.deepEqual([empty.calls, empty.decision], [0, 'ESCALATE_TO_HUMAN']);
+  // No model read these two, so the audit record must not name one.
+  assert.deepEqual([newsletter.report.skipped[0].reader, empty.d.reader], [{ type: 'plain-code', model: null }, { type: 'plain-code', model: null }]);
 });

@@ -10,7 +10,7 @@ import { z } from 'zod';
 import { showMoney, toPaise } from './load.ts';
 import { findNotInvoice, makeLine, readPlain, toCurrency } from './read-plain.ts';
 import { reason } from './rules.ts';
-import { plain } from './text.ts';
+import { BROKEN_NUMBER, plain } from './text.ts';
 import type { Document, Reader, Reading } from './types.ts';
 
 const MODEL = 'claude-opus-5-6';
@@ -25,6 +25,9 @@ const Answer = z.object({
   })),
 });
 export type Answer = z.infer<typeof Answer>;
+const TEXTS = ['vendorName', 'gstin', 'invoiceNumber', 'poNumber', 'currency', 'bankAccount', 'ifsc'] as const;
+const AMOUNTS = ['gst', 'total'] as const;
+const FIELDS = [...TEXTS, ...AMOUNTS];
 
 const INSTRUCTIONS = `You copy fields out of one vendor document for an accounts-payable system.
 Copy each value exactly as it is written, and give the exact text around it as the quote.
@@ -57,7 +60,7 @@ export function aiReader(ask: (text: string) => Promise<unknown>, model: string)
       const reader = { type: 'ai', model } as const;
       const second = readPlain(doc);
       const notInvoice = findNotInvoice(doc);
-      if (notInvoice || !doc.text.trim()) return { ...second, reader };
+      if (notInvoice || !doc.text.trim()) return second; // no model was asked, so none is recorded
 
       const reading = check(doc, Answer.parse(await ask(doc.text)));
       compare(reading, second);
@@ -76,13 +79,13 @@ function check(doc: Document, answer: Answer): Omit<Reading, 'reader'> {
     return false;
   };
 
-  for (const name of ['vendorName', 'gstin', 'invoiceNumber', 'poNumber', 'currency', 'bankAccount', 'ifsc'] as const) {
+  for (const name of TEXTS) {
     const found = answer[name];
     if (!found || !accept(name, found.value, found.quote)) continue;
     fields[name] = name === 'currency' ? toCurrency(found.value) : found.value;
     evidence[name] = found.quote;
   }
-  for (const name of ['gst', 'total'] as const) {
+  for (const name of AMOUNTS) {
     const found = answer[name];
     if (!found || !accept(name, found.value, found.quote, true)) continue;
     fields[name] = toPaise(found.value);
@@ -103,7 +106,7 @@ const money = (text: string | null) => (text === null ? undefined : toPaise(text
 function isInSource(source: string, value: string, quote: string, isAmount: boolean): boolean {
   if (!value.trim() || !quote.includes(value)) return false;
   const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const whole = new RegExp(`(?<!\\w[-/.,]?)${isAmount ? '(?<![-(][ \\t]*)' : ''}${escaped}(?![-/.,]?\\w)`, 'g');
+  const whole = new RegExp(`(?<!\\w[-/.,]?)${isAmount ? '(?<![-(][ \\t]*)' : ''}${escaped}(?![-/.,]?\\w${isAmount ? `|${BROKEN_NUMBER}` : ''})`, 'g');
   const places = [...source.matchAll(whole)].map((m) => m.index);
   for (let start = source.indexOf(quote); start !== -1; start = source.indexOf(quote, start + 1)) {
     if (places.some((at) => at >= start && at + value.length <= start + quote.length)) return true;
@@ -113,14 +116,15 @@ function isInSource(source: string, value: string, quote: string, isAmount: bool
 
 /**
  * A value can be in the file and still be the wrong one, such as a subtotal or a number from a memo.
- * So the plain reader reads the same file, and where it found something different a person decides.
+ * So the plain reader reads the same file. Where it found something different, or something the
+ * AI left out, a person decides.
  */
 function compare(reading: Omit<Reading, 'reader'>, second: Reading): void {
   reading.problems.push(...second.problems.filter((p) => p.code !== 'UNKNOWN_LAYOUT'));
-  for (const name of ['invoiceNumber', 'poNumber', 'currency', 'gst', 'total'] as const) {
+  for (const name of FIELDS) {
     const [ai, code] = [reading.fields[name], second.fields[name]];
-    if (ai === undefined || code === undefined || plain(String(ai)) === plain(String(code))) continue;
-    const show = (v: string | number) => (typeof v === 'number' ? showMoney(v) : v);
-    reading.problems.push(reason('ESCALATE', 'READERS_DISAGREE', `The AI read ${name} as ${show(ai)}, plain code read ${show(code)}.`, `${reading.evidence[name]} / ${second.evidence[name]}`));
+    if (code === undefined || plain(String(ai)) === plain(String(code))) continue;
+    const show = (v?: string | number) => (typeof v === 'number' ? showMoney(v, second.fields.currency) : (v ?? 'missing'));
+    reading.problems.push(reason('ESCALATE', 'READERS_DISAGREE', `The AI read ${name} as ${show(ai)}, plain code read ${show(code)}.`, [reading.evidence[name], second.evidence[name]].filter(Boolean).join(' / ')));
   }
 }

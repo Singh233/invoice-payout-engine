@@ -11,11 +11,14 @@ export const lineMatching = (text: string, pattern: RegExp): string | undefined 
 export const linesMatching = (text: string, pattern: RegExp): string[] =>
   text.split('\n').filter((line) => pattern.test(line)).map((line) => line.trim());
 
-const BANK_WORDS = /\b(banks?|a\/c|account|acct|ifsc|remit|wire|swift|upi|iban|pay to)\b/i;
+const BANK_WORDS = /(?<![a-z])(banks?|a\/c|account|acct?|ifsc|remit(tance)?|wire|swift|upi|iban|neft|rtgs|imps|beneficiary|payee|transfer|pay to)(?![a-z])/i;
 
 /** Lines that talk about payment details, plus the line after each. */
 export const bankLines = (text: string): string[] =>
   text.split('\n').filter((line, i, all) => BANK_WORDS.test(line) || BANK_WORDS.test(all[i - 1] ?? ''));
 
-/** "+91 98765 43210" would otherwise look like an account number. */
-export const withoutPhones = (text: string): string => text.replace(/\+\d[\d -]*/g, ' ');
+/** "+91 98765 43210" or "Mob: 9876543210" would otherwise look like an account number. */
+export const withoutPhones = (text: string): string => text.replace(/\+\d[\d -]*|\b(?:ph|phone|mob|mobile|tel|call)\b[ .:]*\d{10}(?!\d)/gi, ' ');
+
+/** In "76, 700" or "37 760" the number is broken by a space. What follows it is the rest of it, so 76 is not the amount. */
+export const BROKEN_NUMBER = String.raw`(?:&\w+;|[^\w\n]{1,2})\d{2,3}(?!\d)`;
